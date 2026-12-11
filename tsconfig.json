@@ -22,6 +22,9 @@
       ],
       "@wms/local-db": [
         "./packages/local-db/src/index.ts"
+      ],
+      "@wms/labels": [
+        "./packages/labels/src/index.ts"
       ]
     },
     "allowImportingTsExtensions": true

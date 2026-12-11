@@ -11,6 +11,7 @@ docs/TZ-WMS.md                         ТЗ 1.1
 supabase/migrations/…_init.sql         схема, тригери, RLS, push_batch / pull_changes
 packages/core/src/                     спільне ядро TypeScript (телефон, адмінка, тести)
   labels.ts      мітки й вміст QR (B:/R:/P:/K: + 8 символів Crockford Base32)
+packages/labels/src/                   PDF-етикетки під аркуші самоклейок A4 (3×8, 4×10, 5×13)
   outbox.ts      черга рухів на телефоні, device_seq, стани pending / sent / rejected
   balances.ts    локальні залишки = знімок із сервера + черга
   replica.ts     локальна копія даних складу (у пам'яті; на телефоні буде SQLite)
@@ -55,10 +56,15 @@ npm run typecheck
 ```powershell
 $env:SUPABASE_URL="…"; $env:SUPABASE_SECRET_KEY="…"
 npm run users:test   # kom1, kom2, zav, owner на складі K1 (після supabase/seed.sql)
-npm run labels       # out/labels-K1.html — QR-мітки для друку
+npm run labels       # out/labels-K1-a4-3x8.pdf — етикетки на самоклейки A4 3×8 (70×37 мм)
+npm run labels -- --sheet a4-4x10 --skip 7   # інший аркуш; перші 7 місць уже використані
+npm run labels -- --outline                   # з рамками — пробний друк на звичайному папері
+npm run labels -- --format html               # стара HTML-сторінка
 ```
 
-`npm run labels:local` будує ту саму сторінку на seed у PGlite (без мережі; мітки випадкові). Скрипти з `scripts/` запускаються як `.ts` напряму, тому потрібен Node 24.
+PDF будує `packages/labels` (pdf-lib, шрифт DejaVu Sans Condensed вбудовується підмножиною, QR рівня M у векторі). Аркуші: `a4-3x8` (QR 30 мм — для комірок), `a4-4x10` (QR ≈ 25 мм), `a4-5x13` (38,1×21,2 мм, QR 18 мм — лише товари й упаковки). Якщо принтер зсуває друк, `--offset-x`/`--offset-y` у міліметрах. Друкувати в масштабі 100 % («Фактичний розмір»), без «Підігнати під сторінку».
+
+`npm run labels:local` будує те саме на seed у PGlite (без мережі; мітки випадкові). Скрипти з `scripts/` запускаються як `.ts` напряму, тому потрібен Node 24.
 
 ## Далі за планом (етап 1)
 

@@ -26,6 +26,7 @@
 2. ~~Машина станів сканування~~ — винесена в `packages/core/src/scan-flow.ts` (`ScanFlow`), 29 тестів, перевірені мутаціями; `scan.tsx` лише показує стан. ~~Наскрізний вебпрогін~~ — `npm run e2e:web` (див. нижче).
 3. ~~Проєкт Supabase~~ і ~~сторінка з QR~~ — зроблено 11.12.2026 (див. таблицю). Пароль тестових користувачів — у власника проєкту; secret key після тестового етапу відкликати й створити новий.
    Нюанси, знайдені на живому проєкті: нові проєкти Supabase не видають `service_role` прав на нові таблиці (міграція 0004); у хмарній сесії Node-скриптам потрібен `NODE_USE_ENV_PROXY=1`, щоб `fetch` ішов через проксі.
+   Етикетки (етап 2, не залежить від гейту, але потрібне для тесту сканування): `packages/labels` будує PDF під самоклейки A4; з живої бази згенеровано 51 етикетку, усі QR розпізнано з растру сторінок і звірено з базою (11.12.2026).
 4. **Перша перевірка на телефоні в Expo Go:** `apps/mobile/.env` з URL і publishable key, `npx expo start`, вхід kom1, приймання в RCV → переміщення в A-01-1-1 → довідка; офлайн-режим і досинхронізація черги.
 5. **Development build** (expo-camera, expo-sqlite, expo-audio мають нативний код; перевірити, чи вистачає Expo Go, інакше `eas build --profile development`).
 6. **Гейт 1:** два справжні телефони офлайн по 500 операцій; тест сканування на реальному складі (2-й тиждень). Протокол — [GATE-1.md](GATE-1.md): екран «Гейт 1: навантаження» (лише з `EXPO_PUBLIC_GATE_TEST=1`) генерує операції офлайн, `npm run gate1:report -- --expect <id>=<номер>` звіряє, що кожен номер дійшов рівно один раз. Серверна обробка 500 операцій на живому Supabase ≈ 0,7 с.
@@ -99,7 +100,8 @@ packages/core/src/              ядро без платформних зале�
 packages/local-db/src/          SqlDriver, migrate, SqliteOutboxStorage, SqliteReplica, createMutex
 packages/local-db/test/         драйвер node:sqlite і тести
 tests/db/                       harness (PGlite + заглушка auth), server.test.ts, offline-sim.test.ts, seed.test.ts
-tests/labels-page.test.ts       вміст QR на сторінці міток = encodeQr ядра
+tests/labels-page.test.ts       вміст QR на сторінці міток = encodeQr ядра; порядок етикеток для PDF
+packages/labels/                PDF-етикетки під аркуші A4 3×8, 4×10, 5×13 (pdf-lib + DejaVu); тести декодують QR через jsQR
 tests/e2e/                      фейковий Supabase на PGlite і наскрізний вебсценарій (npm run e2e:web)
 tests/db/gate.test.ts           симуляція гейту 1: 2 телефони × 500 операцій офлайн
 packages/core/src/gate.ts       генератор операцій і звірка гейту; scripts/gate1-report.ts — звіт із живої бази

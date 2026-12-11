@@ -1,6 +1,7 @@
 // Сторінка з QR-мітками для друку: комірки (за стелажами), стелажі, товари, упаковки.
 // Без залежності від джерела даних: приймає вже вибрані рядки, повертає HTML.
 import QRCode from 'qrcode';
+import type { LabelItem } from '@wms/labels';
 
 export interface LabelData {
   warehouse: { code: string; name: string };
@@ -46,16 +47,55 @@ async function section(title: string, tiles: Promise<string>[]): Promise<string>
   return `<section><h2>${esc(title)}</h2><div class="grid">${(await Promise.all(tiles)).join('\n')}</div></section>`;
 }
 
-export async function renderLabelsPage(data: LabelData, opts: { note?: string } = {}): Promise<string> {
-  const byCode = (a: { code: string }, b: { code: string }) => a.code.localeCompare(b.code, 'uk', { numeric: true });
-  const activeBins = data.bins.filter((b) => b.is_active).sort(byCode);
+const byCode = (a: { code: string }, b: { code: string }) => a.code.localeCompare(b.code, 'uk', { numeric: true });
+const SERVICE_ORDER = ['receiving', 'shipping', 'defect', 'transit'];
 
-  const SERVICE_ORDER = ['receiving', 'shipping', 'defect', 'transit'];
-  const service = activeBins
+/**
+ * Активні комірки в порядку друку: службові (приймання, відвантаження, брак, транзит), далі
+ * за стелажами. Той самий порядок, що на HTML-сторінці, щоб аркуші розкладалися по стелажах.
+ */
+function orderedBins(data: LabelData) {
+  const active = data.bins.filter((b) => b.is_active).sort(byCode);
+  const service = active
     .filter((b) => b.zone_type !== 'storage')
     .sort((a, b) => SERVICE_ORDER.indexOf(a.zone_type) - SERVICE_ORDER.indexOf(b.zone_type) || byCode(a, b));
-  const rackGroups = new Map<string, typeof activeBins>();
-  for (const b of activeBins.filter((b) => b.zone_type === 'storage')) {
+  const storage = active
+    .filter((b) => b.zone_type === 'storage')
+    .sort((a, b) => (a.rack_code ?? `~${a.zone_code}`).localeCompare(b.rack_code ?? `~${b.zone_code}`, 'uk', { numeric: true }) || byCode(a, b));
+  return { service, storage };
+}
+
+/** Рядки з бази → етикетки для PDF: комірки, стелажі, товари, упаковки (лише активні). */
+export function labelItems(data: LabelData): LabelItem[] {
+  const wh = data.warehouse.code;
+  const { service, storage } = orderedBins(data);
+  return [
+    ...service.map((b): LabelItem => ({ kind: 'bin', label: b.label, warehouseCode: wh, code: b.code, note: ZONE_NAMES[b.zone_type] })),
+    ...storage.map((b): LabelItem => ({ kind: 'bin', label: b.label, warehouseCode: wh, code: b.code })),
+    ...[...data.racks].sort(byCode).map((r): LabelItem => ({ kind: 'rack', label: r.label, warehouseCode: wh, code: r.code })),
+    ...data.products
+      .filter((p) => p.is_active)
+      .sort((a, b) => a.sku.localeCompare(b.sku))
+      .map((p): LabelItem => ({ kind: 'product', label: p.label, sku: p.sku, name: p.name })),
+    ...data.packs
+      .filter((p) => p.is_active)
+      .sort((a, b) => a.sku.localeCompare(b.sku))
+      .map((p): LabelItem => ({
+        kind: 'pack',
+        label: p.label,
+        sku: p.sku,
+        name: p.product_name,
+        packName: p.name,
+        factor: p.factor,
+        baseUnit: p.base_unit,
+      })),
+  ];
+}
+
+export async function renderLabelsPage(data: LabelData, opts: { note?: string } = {}): Promise<string> {
+  const { service, storage } = orderedBins(data);
+  const rackGroups = new Map<string, typeof storage>();
+  for (const b of storage) {
     const key = b.rack_code ?? `Зона ${b.zone_code}`;
     rackGroups.set(key, [...(rackGroups.get(key) ?? []), b]);
   }
