@@ -1,0 +1,89 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import { useEffect, type ReactNode } from 'react';
+import { ROLE_NAMES } from '@wms/core';
+import { useSession } from '@/lib/session';
+import { isConfigured } from '@/lib/supabase';
+import { Button, Notice, Spinner } from './ui';
+
+const NAV: Array<{ href: string; title: string; show?: (a: ReturnType<typeof useSession>['access']) => boolean }> = [
+  { href: '/', title: 'Огляд' },
+  { href: '/products/', title: 'Товари' },
+  { href: '/labels/', title: 'Етикетки' },
+  { href: '/warehouses/', title: 'Склади' },
+  { href: '/users/', title: 'Користувачі', show: (a) => a.canManageUsers },
+];
+
+/** Каркас сторінок: перевірка входу й прав, бічна навігація. Сторінка входу живе поза ним. */
+export function Shell({ children }: { children: ReactNode }) {
+  const s = useSession();
+  const router = useRouter();
+  const path = usePathname();
+
+  useEffect(() => {
+    if (s.status === 'signed-out' && path !== '/login/') router.replace('/login/');
+  }, [s.status, path, router]);
+
+  if (path === '/login/') return <>{children}</>;
+  if (!isConfigured) {
+    return (
+      <main className="center">
+        <Notice kind="error">Не задано NEXT_PUBLIC_SUPABASE_URL і NEXT_PUBLIC_SUPABASE_KEY (див. apps/admin/.env.example).</Notice>
+      </main>
+    );
+  }
+  if (s.status === 'loading' || s.status === 'signed-out') return <main className="center"><Spinner /></main>;
+  if (s.status === 'error') {
+    return (
+      <main className="center">
+        <Notice kind="error">{s.error}</Notice>
+        <Button onClick={() => s.reload()}>Спробувати ще раз</Button>
+      </main>
+    );
+  }
+  if (!s.access.canUseAdmin) {
+    return (
+      <main className="center">
+        <Notice kind="warning">
+          Веб-адмінка доступна власнику, завідувачам складу й менеджерам з продажу. Для роботи комірника — мобільний застосунок.
+        </Notice>
+        <Button onClick={() => s.signOut()}>Вийти</Button>
+      </main>
+    );
+  }
+
+  const role = s.profile?.global_role
+    ? ROLE_NAMES[s.profile.global_role]
+    : s.myRoles.some((r) => r.role === 'warehouse_manager')
+      ? ROLE_NAMES.warehouse_manager
+      : '';
+  return (
+    <div className="layout">
+      <nav className="sidebar" aria-label="Розділи">
+        <div className="brand">WMS</div>
+        <ul>
+          {NAV.filter((n) => !n.show || n.show(s.access)).map((n) => {
+            const active = n.href === '/' ? path === '/' : path.startsWith(n.href);
+            return (
+              <li key={n.href}>
+                <Link href={n.href} className={active ? 'active' : undefined} aria-current={active ? 'page' : undefined}>
+                  {n.title}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="me">
+          <div className="me-name">{s.profile?.full_name || s.session?.user.email}</div>
+          <div className="muted">{role}</div>
+          <Button variant="ghost" onClick={() => s.signOut()}>
+            Вийти
+          </Button>
+        </div>
+      </nav>
+      <main className="content">{children}</main>
+    </div>
+  );
+}

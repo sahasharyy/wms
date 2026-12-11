@@ -1,0 +1,44 @@
+import type { GlobalRole, WarehouseRole } from '@wms/core';
+
+export interface Warehouse {
+  id: string;
+  code: string;
+  name: string;
+  address: string;
+  layout_width_m: number;
+  layout_height_m: number;
+  is_active: boolean;
+}
+
+export interface PackUnit {
+  id: string;
+  product_id: string;
+  name: string;
+  factor: number;
+  label: string;
+  is_active: boolean;
+}
+
+export interface Product {
+  id: string;
+  sku: string;
+  name: string;
+  base_unit: string;
+  label: string;
+  external_id: string | null;
+  is_active: boolean;
+  pack_units: PackUnit[];
+}
+
+export interface Profile {
+  user_id: string;
+  full_name: string;
+  global_role: GlobalRole | null;
+  is_active: boolean;
+}
+
+export interface UserWarehouse {
+  user_id: string;
+  warehouse_id: string;
+  role: WarehouseRole;
+}

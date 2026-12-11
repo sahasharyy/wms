@@ -35,6 +35,11 @@ jobs:
         run: npx expo export --platform android --output-dir ../../out/android-bundle
       - name: Етикетки на seed (PDF)
         run: npm run labels:local
+      - name: Веб-адмінка (Next.js, статичний експорт; перевіряє й типи)
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+          NEXT_PUBLIC_SUPABASE_KEY: ci-placeholder
+        run: npm run admin:build
 
   e2e-web:
     name: Наскрізний вебсценарій

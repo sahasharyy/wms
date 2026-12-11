@@ -13,7 +13,9 @@
     "labels:local": "node scripts/print-labels.ts --local",
     "users:test": "node scripts/create-test-users.ts",
     "e2e:web": "node tests/e2e/web.e2e.ts",
-    "gate1:report": "node scripts/gate1-report.ts"
+    "gate1:report": "node scripts/gate1-report.ts",
+    "admin:dev": "npm run dev -w @wms/admin",
+    "admin:build": "npm run build -w @wms/admin"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
@@ -24,6 +26,7 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "react": "19.3.0"
   }
 }
