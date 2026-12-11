@@ -61,3 +61,30 @@ jobs:
           name: e2e-screenshots
           path: out/e2e
           if-no-files-found: ignore
+
+  e2e-admin:
+    name: Наскрізний сценарій адмінки (Postgres + PostgREST)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Справжні Postgres і PostgREST, ті самі міграції та RLS, що й у Supabase; auth підробляє tests/stack.
+      - name: PostgreSQL і PostgREST
+        run: |
+          ls /usr/lib/postgresql/*/bin/initdb || (sudo apt-get update && sudo apt-get install -y postgresql)
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v16.8/postgrest-v16.8-linux-static-x86-64.tar.xz | tar -xJ -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - run: npm run e2e:admin -- --shots out/e2e-admin
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-admin-screenshots
+          path: out/e2e-admin
+          if-no-files-found: ignore

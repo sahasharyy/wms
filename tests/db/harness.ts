@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 
-const AUTH_STUB = `
+export const AUTH_STUB = `
 create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin bypassrls;

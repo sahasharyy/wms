@@ -15,7 +15,8 @@
     "e2e:web": "node tests/e2e/web.e2e.ts",
     "gate1:report": "node scripts/gate1-report.ts",
     "admin:dev": "npm run dev -w @wms/admin",
-    "admin:build": "npm run build -w @wms/admin"
+    "admin:build": "npm run build -w @wms/admin",
+    "e2e:admin": "node tests/e2e/admin.e2e.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",

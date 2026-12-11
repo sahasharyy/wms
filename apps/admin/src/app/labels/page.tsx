@@ -4,28 +4,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { SHEETS, labelItems, type LabelData, type LabelItem, type SheetId } from '@wms/labels';
 import { Button, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { humanError } from '@/lib/errors';
-import { downloadLabelsPdf } from '@/lib/labels-pdf';
+import { downloadLabelsPdf, loadPrintSettings, savePrintSettings, type PrintSettings } from '@/lib/labels-pdf';
 import { useSession } from '@/lib/session';
 import { fetchAll, supabase } from '@/lib/supabase';
 
 type BinRow = LabelData['bins'][number];
-
-interface PrintSettings {
-  sheet: SheetId;
-  offsetX: number;
-  offsetY: number;
-}
-const SETTINGS_KEY = 'wms.labels.settings';
-
-/** Формат аркуша і калібрування принтера запам'ятовуються в браузері: вони залежать від принтера, а не від друку. */
-function loadSettings(): PrintSettings {
-  try {
-    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<PrintSettings>;
-    return { sheet: s.sheet && s.sheet in SHEETS ? s.sheet : 'a4-3x8', offsetX: Number(s.offsetX) || 0, offsetY: Number(s.offsetY) || 0 };
-  } catch {
-    return { sheet: 'a4-3x8', offsetX: 0, offsetY: 0 };
-  }
-}
 
 async function loadWarehouseLabels(warehouseId: string): Promise<Pick<LabelData, 'bins' | 'racks'>> {
   const [bins, racks] = await Promise.all([
@@ -70,8 +53,14 @@ export default function LabelsPage() {
   const [outline, setOutline] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => setSettings(loadSettings()), []);
-  useEffect(() => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)), [settings]);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  useEffect(() => {
+    setSettings(loadPrintSettings());
+    setSettingsLoaded(true);
+  }, []);
+  useEffect(() => {
+    if (settingsLoaded) savePrintSettings(settings);
+  }, [settings, settingsLoaded]);
 
   const warehouse = warehouses.find((w) => w.id === warehouseId);
   useEffect(() => {

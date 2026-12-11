@@ -100,7 +100,10 @@ export class MemoryReplica implements Replica {
   findByText(text: string, warehouseId: UUID): { bin?: BinRow; product?: ProductRow } {
     const t = text.trim().toUpperCase();
     if (!t) return {};
-    const bin = this.rows<BinRow>('bins').find((b) => b.warehouse_id === warehouseId && b.code.toUpperCase() === t);
+    // Код унікальний лише серед активних комірок: деактивована комірка видаленого стелажа може мати
+    // той самий код, що й нова. Беремо активну, а неактивну — лише якщо іншої немає (скан скаже, що вона вимкнена).
+    const bins = this.rows<BinRow>('bins').filter((b) => b.warehouse_id === warehouseId && b.code.toUpperCase() === t);
+    const bin = bins.find((b) => b.is_active) ?? bins[0];
     const product = this.rows<ProductRow>('products').find((p) => p.sku.toUpperCase() === t);
     return { bin, product };
   }

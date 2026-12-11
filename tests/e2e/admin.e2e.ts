@@ -1,0 +1,339 @@
+// Наскрізна перевірка веб-адмінки на локальному стенді (Postgres + PostgREST + заглушка Auth, tests/stack):
+// ролі, товари, імпорт з Excel, редактор плану (мишею), пошук артикула на плані, етикетки, користувачі.
+// Після кожного кроку результат звіряється прямо в базі.
+//
+//   node tests/e2e/admin.e2e.ts [--skip-build] [--shots <dir>]
+//
+// Потрібні: Node 24, PostgreSQL, PostgREST (POSTGREST_BIN або в PATH), Playwright із Chromium.
+import { spawnSync } from 'node:child_process';
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { extname, join, normalize } from 'node:path';
+import { parseArgs } from 'node:util';
+import { PDFDocument } from 'pdf-lib';
+import { buildXlsx } from '../../apps/admin/src/lib/xlsx.ts';
+import { startStack, STACK_PASSWORD, type StackUser } from '../stack/stack.ts';
+
+const ROOT = join(import.meta.dirname, '..', '..');
+const ADMIN = join(ROOT, 'apps', 'admin');
+const { values: args } = parseArgs({
+  options: {
+    'skip-build': { type: 'boolean', default: false },
+    shots: { type: 'string' },
+  },
+});
+const SHOTS = args.shots;
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+const PORT = 54321;
+const WEB_PORT = 8092;
+const OUT = join(ADMIN, 'out');
+
+// ───────────── збирання ─────────────
+if (!args['skip-build'] || !existsSync(join(OUT, 'index.html'))) {
+  console.log('next build …');
+  const r = spawnSync('npm', ['run', 'build'], {
+    cwd: ADMIN,
+    encoding: 'utf8',
+    env: { ...process.env, NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${PORT}`, NEXT_PUBLIC_SUPABASE_KEY: 'sb_publishable_local' },
+  });
+  if (r.status !== 0) {
+    console.error(r.stdout, r.stderr);
+    process.exit(1);
+  }
+}
+
+// ───────────── сервери ─────────────
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.txt': 'text/plain', '.ico': 'image/x-icon', '.json': 'application/json' };
+const web = createServer((req, res) => {
+  const path = normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
+  let file = join(OUT, path);
+  if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
+  if (!existsSync(file)) file = join(OUT, '404.html');
+  res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' });
+  createReadStream(file).pipe(res);
+});
+await new Promise<void>((r) => web.listen(WEB_PORT, '127.0.0.1', r));
+const stack = await startStack({ port: PORT });
+const q = (sql: string) => stack.sql(sql).trim();
+
+const { chromium } = createRequire(import.meta.url)('playwright') as { chromium: { launch(): Promise<any> } };
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+const page = await ctx.newPage();
+const problems: string[] = [];
+let expectHttpErrors = 0;
+page.on('pageerror', (e: Error) => problems.push(`pageerror: ${e.message}`));
+page.on('response', (r: any) => {
+  if (r.status() >= 400) {
+    if (expectHttpErrors > 0) expectHttpErrors--;
+    else problems.push(`http ${r.status()} ${r.request().method()} ${r.url()}`);
+  }
+});
+page.on('dialog', (d: any) => d.accept());
+
+const base = `http://127.0.0.1:${WEB_PORT}`;
+let stepNo = 0;
+async function step(title: string, fn: () => Promise<void>) {
+  stepNo++;
+  const t0 = Date.now();
+  try {
+    await fn();
+    console.log(`✓ ${stepNo}. ${title} (${Date.now() - t0} мс)`);
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}.png`) });
+  } catch (e) {
+    console.log(`✗ ${stepNo}. ${title}`);
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-fail.png`) });
+    throw e;
+  }
+}
+function expectEq<T>(actual: T, expected: T, what: string) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${what}: очікувалось ${JSON.stringify(expected)}, отримано ${JSON.stringify(actual)}`);
+}
+
+async function login(user: StackUser) {
+  await page.goto(`${base}/login/`);
+  await page.getByLabel('Email').fill(user.email);
+  await page.getByLabel('Пароль').fill(STACK_PASSWORD);
+  await page.getByRole('button', { name: 'Увійти' }).click();
+}
+async function logout() {
+  await page.getByRole('button', { name: 'Вийти' }).click();
+  await page.waitForURL('**/login/');
+}
+const nav = (name: string) => page.getByRole('navigation').getByRole('link', { name, exact: true }).click();
+
+/** Екранні координати точки плану (м): та сама формула «вмістити склад», що й у PlanCanvas. */
+async function planPoint(xm: number, ym: number) {
+  const box = await page.locator('.plan-canvas canvas').first().boundingBox();
+  const W = Number(q(`select layout_width_m from warehouses where code = 'K1'`));
+  const H = Number(q(`select layout_height_m from warehouses where code = 'K1'`));
+  const pad = 32;
+  const scale = Math.min((box.width - 2 * pad) / W, (box.height - 2 * pad) / H);
+  const ox = (box.width - W * scale) / 2;
+  const oy = (box.height - H * scale) / 2;
+  return { x: box.x + ox + xm * scale, y: box.y + oy + ym * scale };
+}
+
+try {
+  await step('комірник не входить в адмінку', async () => {
+    await login(stack.users.kom1!);
+    await page.getByText('Веб-адмінка доступна власнику').waitFor();
+    await logout();
+  });
+
+  await step('менеджер з продажу бачить план і товари без редагування', async () => {
+    await login(stack.users.sales!);
+    await page.getByRole('heading', { name: 'Огляд' }).waitFor();
+    await nav('План складу');
+    await page.locator('.plan-canvas canvas').first().waitFor();
+    expectEq(await page.getByRole('button', { name: 'Редагувати план' }).count(), 0, 'кнопка редагування плану');
+    await nav('Товари');
+    await page.getByRole('cell', { name: 'BLT-M8x40', exact: true }).waitFor();
+    expectEq(await page.getByRole('button', { name: 'Новий товар' }).count(), 0, 'кнопка нового товару');
+    expectEq(await page.getByRole('link', { name: 'Користувачі' }).count(), 0, 'розділ користувачів');
+    await logout();
+  });
+
+  await step('завідувач створює товар з упаковкою', async () => {
+    await login(stack.users.zav!);
+    await nav('Товари');
+    await page.getByRole('button', { name: 'Новий товар' }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.getByLabel('Артикул (SKU)').fill('E2E-1');
+    await dlg.getByLabel('Назва').fill('Тестовий товар');
+    await dlg.getByRole('button', { name: 'Зберегти' }).click();
+    await page.getByRole('link', { name: 'E2E-1' }).click();
+    await dlg.getByLabel('Назва упаковки').fill('Коробка');
+    await dlg.getByLabel('Кількість в упаковці').fill('10');
+    await dlg.getByRole('button', { name: 'Додати' }).click();
+    await dlg.getByText('Коробка = 10 шт').waitFor();
+    await dlg.getByRole('button', { name: 'Закрити' }).click();
+    await page.getByRole('cell', { name: 'Коробка 10' }).waitFor();
+    expectEq(q(`select count(*) from pack_units u join products p on p.id = u.product_id where p.sku = 'E2E-1' and u.factor = 10`), '1', 'упаковка в базі');
+  });
+
+  await step('імпорт з Excel: прев’ю, заміна упаковки, новий товар', async () => {
+    const oldLabel = q(`select u.label from pack_units u join products p on p.id = u.product_id where p.sku = 'E2E-1'`);
+    const file = join(tmpdir(), 'wms-admin-e2e.xlsx');
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(
+      file,
+      buildXlsx([
+        ['Артикул', 'Назва', 'Упаковка', 'Кількість в упаковці'],
+        ['E2E-1', 'Тестовий товар', 'Коробка', 12],
+        ['E2E-2', 'Другий тестовий', '', ''],
+      ]),
+    );
+    await page.getByRole('link', { name: 'Імпорт з Excel' }).click();
+    await page.getByLabel('Файл Excel').setInputFiles(file);
+    await page.getByText('замінених упаковок: 1').waitFor();
+    expectEq(q(`select count(*) from products where sku = 'E2E-2'`), '0', 'прев’ю нічого не пише');
+    await page.getByRole('button', { name: 'Імпортувати' }).click();
+    await page.getByText('Імпорт записано.').waitFor();
+    expectEq(
+      q(`select string_agg(u.factor || ':' || u.is_active || ':' || (u.label = '${oldLabel}'), ',' order by u.factor) from pack_units u join products p on p.id = u.product_id where p.sku = 'E2E-1'`),
+      '10:false:true,12:true:false',
+      'стара упаковка деактивована, нова з новою міткою',
+    );
+    expectEq(q(`select count(*) from products where sku = 'E2E-2'`), '1', 'новий товар');
+  });
+
+  await step('план: нова зона і новий стелаж', async () => {
+    await nav('План складу');
+    await page.locator('.plan-canvas canvas').first().waitFor();
+    await page.getByRole('button', { name: 'Редагувати план' }).click();
+    await page.getByRole('button', { name: 'Нова зона' }).click();
+    await page.getByText(/Зону \w+ додано/).waitFor();
+    const zone = q(`select code || ' ' || x || ' ' || y || ' ' || width || ' ' || height from zones where type = 'storage' and code not in ('A', 'B') and deleted_at is null`);
+    console.log(`   зона: ${zone}`);
+    await page.getByRole('button', { name: 'Новий стелаж' }).click();
+    await page.getByText(/Стелаж .+ додано/).waitFor();
+    const [code, bins] = q(`select r.code || '|' || count(b.*) from racks r join bins b on b.rack_id = r.id join zones z on z.id = r.zone_id
+                            where z.code = '${zone.split(' ')[0]}' group by r.code`).split('|');
+    expectEq(bins, '12', `комірки нового стелажа ${code}`);
+  });
+
+  let rackCode = '';
+  await step('перетягування стелажа мишею з прилипанням до сітки', async () => {
+    const [code, x, y, zx, zy, zw, zh] = q(
+      `select r.code || '|' || r.x || '|' || r.y || '|' || z.x || '|' || z.y || '|' || z.width || '|' || z.height from racks r join zones z on z.id = r.zone_id
+        where z.code not in ('A', 'B') and r.deleted_at is null`,
+    ).split('|');
+    rackCode = code!;
+    const from = await planPoint(Number(x) + 1, Number(y) + 0.5);
+    // На 2 м праворуч і 1,5 м униз, з невеликим «тремтінням» руки — прилипання округлить до 0,25 м.
+    const target = { x: Number(x) + 2, y: Number(y) + 1.5 };
+    if (target.x + 2 > Number(zx) + Number(zw) || target.y + 1 > Number(zy) + Number(zh)) throw new Error('тест: ціль поза зоною');
+    const to = await planPoint(target.x + 1 + 0.04, target.y + 0.5 - 0.03);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 5 });
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+    for (let i = 0; i < 50 && q(`select x from racks where code = '${code}' and deleted_at is null`) === x; i++) await page.waitForTimeout(100);
+    expectEq(q(`select x || ',' || y from racks where code = '${code}' and deleted_at is null`), `${target.x.toFixed(2)},${target.y.toFixed(2)}`, 'нове місце стелажа');
+  });
+
+  await step('схема стелажа: 2 рівні × 2 позиції, одна комірка вимкнена, свій шаблон кодів', async () => {
+    await page.getByLabel('Рівнів').fill('2');
+    await page.getByLabel('Позицій на рівні').fill('2');
+    await page.getByLabel('Шаблон кодів комірок').fill('{rack}.{level}{pos:2}');
+    await page.getByRole('gridcell', { name: new RegExp(`^${rackCode.replace(/[-.]/g, '\\$&')}\\.201`) }).click();
+    await page.getByRole('button', { name: 'Зберегти' }).click();
+    await page.getByText(`Стелаж ${rackCode} збережено`).waitFor();
+    expectEq(
+      q(`select string_agg(b.code || ':' || b.is_active, ',' order by b.level, b.position) from bins b join racks r on r.id = b.rack_id where r.code = '${rackCode}' and r.deleted_at is null and b.level <= 2 and b.position <= 2`),
+      `${rackCode}.101:true,${rackCode}.102:true,${rackCode}.201:false,${rackCode}.202:true`,
+      'комірки після збереження',
+    );
+    expectEq(q(`select count(*) from bins b join racks r on r.id = b.rack_id where r.code = '${rackCode}' and b.is_active`), '3', 'активних комірок');
+  });
+
+  await step('копія стелажа і ряд із 3 стелажів', async () => {
+    await page.getByRole('button', { name: 'Копіювати' }).click();
+    await page.getByText(/Створено копію/).waitFor();
+    const copy = q(`select code from racks where deleted_at is null order by sync_seq desc limit 1`);
+    expectEq(q(`select count(*) filter (where is_active) || '/' || count(*) from bins b join racks r on r.id = b.rack_id where r.code = '${copy}'`), '3/4', `копія ${copy} зберігає вимкнену комірку`);
+    await page.getByRole('button', { name: 'Ряд…' }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.getByLabel('Кількість').fill('3');
+    // Уздовж X ряд не вміщається в зону C — діалог має це сказати, а не створити наполовину.
+    await dlg.getByText('C-04 опиняється поза зоною зберігання').waitFor();
+    await dlg.getByLabel('Уздовж осі').selectOption('y');
+    await dlg.getByLabel('Крок, м').fill('1');
+    await dlg.getByText(/Буде створено 3 стелажів/).waitFor();
+    await dlg.getByRole('button', { name: 'Створити' }).click();
+    await page.getByText('Створено 3 стелажів').waitFor();
+    expectEq(q(`select count(*) from racks r join zones z on z.id = r.zone_id where z.code not in ('A', 'B') and r.deleted_at is null`), '5', 'стелажів у новій зоні');
+  });
+
+  await step('видалення стелажа вимикає його комірки', async () => {
+    await page.getByRole('button', { name: 'Видалити', exact: true }).click();
+    await page.getByText(/Стелаж .+ видалено/).waitFor();
+    expectEq(q(`select count(*) from racks r join zones z on z.id = r.zone_id where z.code not in ('A', 'B') and r.deleted_at is null`), '4', 'стелажів після видалення');
+    expectEq(q(`select count(*) from bins b join racks r on r.id = b.rack_id where r.deleted_at is not null and b.is_active`), '0', 'активних комірок видаленого стелажа');
+  });
+
+  await step('пошук артикула на плані, вміст і історія комірки', async () => {
+    // Комірник приймає 7 шт BLT-M8x40 і кладе в A-01-2-3 (через ту саму push_batch, що й телефон).
+    const k1 = `(select id from warehouses where code = 'K1')`;
+    const ids = {
+      rcv: q(`select id from bins where code = 'RCV' and warehouse_id = ${k1}`),
+      bin: q(`select id from bins where code = 'A-01-2-3' and warehouse_id = ${k1}`),
+      p: q(`select id from products where sku = 'BLT-M8x40'`),
+    };
+    const user = stack.users.kom1!;
+    const mv = (seq: number, from: string | null, to: string) => ({
+      id: crypto.randomUUID(), product_id: ids.p, from_bin_id: from, to_bin_id: to, qty_base: 7, document_id: null, reason: null,
+      reverses_movement_id: null, user_id: user.id, device_seq: seq, created_at_device: new Date().toISOString(),
+    });
+    const res = await fetch(`${stack.url}/rest/v1/rpc/push_batch`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${stack.token(user)}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ p_batch: { device_id: crypto.randomUUID(), device_name: 'e2e', device_clock: new Date().toISOString(), bin_counts: [], movements: [mv(1, null, ids.rcv!), mv(2, ids.rcv!, ids.bin!)] } }),
+    });
+    if (!res.ok) throw new Error(`push_batch ${res.status} ${await res.text()}`);
+
+    await page.reload();
+    await page.locator('.plan-canvas canvas').first().waitFor();
+    await page.getByLabel('Пошук артикула').fill('BLT');
+    await page.getByText('Знайдено: 1 артикул(и)').waitFor();
+    await page.getByRole('cell', { name: 'A-01-2-3' }).click();
+    await page.getByRole('heading', { name: 'Стелаж A-01' }).waitFor();
+    await page.getByRole('heading', { name: 'Комірка A-01-2-3' }).waitFor();
+    await page.getByRole('cell', { name: '+7' }).waitFor();
+    await page.getByRole('cell', { name: 'з RCV' }).waitFor();
+  });
+
+  await step('комірку з товаром вимкнути не можна; етикетки стелажа в PDF', async () => {
+    await page.getByRole('button', { name: 'Редагувати план' }).click();
+    await page.getByRole('gridcell', { name: /^A-01-2-3 — залишок 7/ }).click();
+    await page.getByText('Комірка A-01-2-3 має залишок 7').waitFor();
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Етикетки PDF' }).click()]);
+    const pdf = await PDFDocument.load(readFileSync(await dl.path()));
+    // 12 комірок + етикетка стелажа = 13 на аркуші 3×8 → 1 сторінка.
+    expectEq(pdf.getPageCount(), 1, 'сторінок PDF стелажа');
+  });
+
+  await step('сторінка етикеток: увесь склад у PDF', async () => {
+    await nav('Етикетки');
+    await page.getByRole('button', { name: 'усі' }).click();
+    await page.getByText(/етикеток, аркушів: \d/).waitFor();
+    const text = await page.getByText(/етикеток, аркушів/).innerText();
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Завантажити PDF' }).click()]);
+    const pdf = await PDFDocument.load(readFileSync(await dl.path()));
+    const sheets = Number(text.match(/аркушів: (\d+)/)![1]);
+    expectEq(pdf.getPageCount(), sheets, 'сторінок PDF');
+    await logout();
+  });
+
+  await step('власник: склад зі службовими зонами і роль користувача', async () => {
+    await login(stack.users.owner!);
+    await nav('Склади');
+    await page.getByRole('button', { name: 'Новий склад' }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.getByLabel('Код').fill('k9');
+    await dlg.getByLabel('Назва').fill('Склад E2E');
+    await dlg.getByRole('button', { name: 'Зберегти' }).click();
+    await page.getByRole('heading', { name: /K9 · Склад E2E/ }).waitFor();
+    expectEq(q(`select string_agg(z.code, ',' order by z.code) from zones z join warehouses w on w.id = z.warehouse_id where w.code = 'K9'`), 'DEF,RCV,SHP,TRN', 'службові зони');
+    await nav('Користувачі');
+    await page.getByLabel('Роль на складі K1: Комірник 1').selectOption('warehouse_manager');
+    for (let i = 0; i < 30 && q(`select role from user_warehouses uw join profiles p on p.user_id = uw.user_id where p.full_name = 'Комірник 1'`) !== 'warehouse_manager'; i++) await page.waitForTimeout(100);
+    expectEq(q(`select role from user_warehouses uw join profiles p on p.user_id = uw.user_id where p.full_name = 'Комірник 1'`), 'warehouse_manager', 'роль у базі');
+    await logout();
+  });
+
+  if (problems.length) throw new Error(`Помилки в браузері:\n${problems.join('\n')}`);
+  console.log(`Усі ${stepNo} кроків пройдено.`);
+} catch (e) {
+  console.error(e instanceof Error ? e.message : e);
+  if (problems.length) console.error(problems.join('\n'));
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  web.close();
+  await stack.stop();
+}

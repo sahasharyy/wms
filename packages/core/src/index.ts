@@ -13,3 +13,4 @@ export * from './scan-flow';
 export * from './gate';
 export * from './product-import';
 export * from './access';
+export * from './layout';

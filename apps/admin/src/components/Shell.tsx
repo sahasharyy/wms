@@ -11,6 +11,7 @@ import { Button, Notice, Spinner } from './ui';
 const NAV: Array<{ href: string; title: string; show?: (a: ReturnType<typeof useSession>['access']) => boolean }> = [
   { href: '/', title: 'Огляд' },
   { href: '/products/', title: 'Товари' },
+  { href: '/plan/', title: 'План складу' },
   { href: '/labels/', title: 'Етикетки' },
   { href: '/warehouses/', title: 'Склади' },
   { href: '/users/', title: 'Користувачі', show: (a) => a.canManageUsers },

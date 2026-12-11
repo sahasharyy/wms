@@ -14,9 +14,11 @@
     "@wms/core": "*",
     "@wms/labels": "*",
     "fflate": "^0.8.2",
+    "konva": "^10.14.0",
     "next": "^16.5.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
+    "react-konva": "^19.3.2",
     "read-excel-file": "^9.3.26"
   },
   "devDependencies": {

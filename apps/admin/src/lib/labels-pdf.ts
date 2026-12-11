@@ -1,4 +1,25 @@
-import { renderLabelsPdf, type LabelFonts, type LabelItem, type LabelsPdfOptions } from '@wms/labels';
+import { SHEETS, renderLabelsPdf, type LabelFonts, type LabelItem, type LabelsPdfOptions, type SheetId } from '@wms/labels';
+
+export interface PrintSettings {
+  sheet: SheetId;
+  offsetX: number;
+  offsetY: number;
+}
+const SETTINGS_KEY = 'wms.labels.settings';
+
+/** Формат аркуша і калібрування принтера запам'ятовуються в браузері: вони залежать від принтера, а не від друку. */
+export function loadPrintSettings(): PrintSettings {
+  try {
+    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<PrintSettings>;
+    return { sheet: s.sheet && s.sheet in SHEETS ? s.sheet : 'a4-3x8', offsetX: Number(s.offsetX) || 0, offsetY: Number(s.offsetY) || 0 };
+  } catch {
+    return { sheet: 'a4-3x8', offsetX: 0, offsetY: 0 };
+  }
+}
+
+export function savePrintSettings(s: PrintSettings): void {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+}
 
 let fontsPromise: Promise<LabelFonts> | null = null;
 
