@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "labels": "node scripts/print-labels.ts",
     "labels:local": "node scripts/print-labels.ts --local",
-    "users:test": "node scripts/create-test-users.ts"
+    "users:test": "node scripts/create-test-users.ts",
+    "e2e:web": "node tests/e2e/web.e2e.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
@@ -20,5 +21,8 @@
     "qrcode": "^1.5.4",
     "typescript": "^5.9.0",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "react-dom": "19.3.0"
   }
 }

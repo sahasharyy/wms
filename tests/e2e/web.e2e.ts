@@ -1,0 +1,258 @@
+// Наскрізна перевірка мобільного застосунку у вебрежимі: вхід → склад → приймання → переміщення →
+// довідка → черга, з синхронізацією через фейковий Supabase на PGlite (справжня схема й функції).
+//
+//   node tests/e2e/web.e2e.ts [--skip-build] [--shots <dir>]
+//
+// Потрібні: Node 24, Playwright із Chromium, react-native-web (npm install --no-save react-native-web@~0.21.4).
+// Камера у вебрежимі недоступна, тому скани йдуть через ручне введення — ту саму гілку ScanFlow.manual.
+// Не перевіряє: камеру, звук і вібрацію, діалоги Alert (у react-native-web вони не показуються).
+import { spawnSync } from 'node:child_process';
+import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { extname, join, normalize } from 'node:path';
+import { parseArgs } from 'node:util';
+import { startFakeSupabase } from './fake-supabase.ts';
+
+const ROOT = join(import.meta.dirname, '..', '..');
+const { values: args } = parseArgs({
+  options: {
+    'skip-build': { type: 'boolean', default: false },
+    shots: { type: 'string' },
+    verbose: { type: 'boolean', default: false },
+    out: { type: 'string', default: join(tmpdir(), 'wms-web-e2e') },
+  },
+});
+const OUT = args.out!;
+const SHOTS = args.shots;
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+
+const SUPABASE_PORT = 54321;
+const WEB_PORT = 8090;
+
+// ───────────── збирання ─────────────
+
+if (!args['skip-build'] || !existsSync(join(OUT, 'index.html'))) {
+  console.log('expo export --platform web …');
+  const r = spawnSync('npx', ['expo', 'export', '--platform', 'web', '--output-dir', OUT], {
+    cwd: join(ROOT, 'apps', 'mobile'),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      // Змінні оточення мають пріоритет над apps/mobile/.env.
+      EXPO_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${SUPABASE_PORT}`,
+      EXPO_PUBLIC_SUPABASE_KEY: 'sb_publishable_e2e',
+      CI: '1',
+    },
+  });
+  if (r.status !== 0) {
+    console.error(r.stdout, r.stderr);
+    process.exit(1);
+  }
+}
+
+// ───────────── сервери ─────────────
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json',
+  '.wasm': 'application/wasm',
+  '.css': 'text/css',
+  '.png': 'image/png',
+  '.ttf': 'font/ttf',
+  '.wav': 'audio/wav',
+  '.ico': 'image/x-icon',
+};
+
+const web = createServer((req, res) => {
+  const path = normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
+  let file = join(OUT, path);
+  if (!existsSync(file) || statSync(file).isDirectory()) {
+    file = existsSync(`${file}.html`) ? `${file}.html` : join(OUT, 'index.html');
+  }
+  // expo-sqlite у вебі працює у Worker із SharedArrayBuffer: потрібна cross-origin isolation.
+  res.writeHead(200, {
+    'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Embedder-Policy': 'require-corp',
+  });
+  createReadStream(file).pipe(res);
+});
+await new Promise<void>((r) => web.listen(WEB_PORT, '127.0.0.1', r));
+const fake = await startFakeSupabase(SUPABASE_PORT);
+const kom1 = fake.users.kom1!;
+
+// ───────────── браузер ─────────────
+
+const { chromium } = createRequire(import.meta.url)('playwright') as { chromium: { launch(): Promise<any> } }; // Playwright — глобальний, без типів у проєкті
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 412, height: 915 } });
+const problems: string[] = [];
+page.on('pageerror', (e: Error) => problems.push(`pageerror: ${e.message}`));
+page.on('console', (m: { type(): string; text(): string }) => {
+  if (m.type() === 'error') problems.push(`console.error: ${m.text()}`);
+  else if (args.verbose) console.log(`[browser ${m.type()}] ${m.text().slice(0, 300)}`);
+});
+page.on('requestfailed', (r: { url(): string; failure(): { errorText: string } | null }) => problems.push(`requestfailed: ${r.url().slice(0, 150)} ${r.failure()?.errorText ?? ''}`));
+
+let stepNo = 0;
+async function step(name: string, fn: () => Promise<void>): Promise<void> {
+  stepNo += 1;
+  process.stdout.write(`${stepNo}. ${name} … `);
+  try {
+    await fn();
+    console.log('ok');
+  } finally {
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-${name.replace(/[^\p{L}\d]+/gu, '-')}.png`) });
+  }
+}
+
+const manualInput = () => page.getByPlaceholder('Код комірки або SKU вручну');
+async function manual(text: string): Promise<void> {
+  await manualInput().fill(text);
+  await manualInput().press('Enter');
+}
+const text = (t: string | RegExp) => page.getByText(t).first();
+
+async function movements(): Promise<Array<{ product: string; from: string | null; to: string | null; qty: number }>> {
+  const r = await fake.db.query<{ product: string; from: string | null; to: string | null; qty: number }>(
+    `select p.sku as product, bf.code as from, bt.code as to, m.qty_base as qty
+     from movements m join products p on p.id = m.product_id
+     left join bins bf on bf.id = m.from_bin_id left join bins bt on bt.id = m.to_bin_id order by m.server_seq`,
+  );
+  return r.rows;
+}
+
+async function waitFor<T>(what: string, fn: () => Promise<T>, ok: (v: T) => boolean, timeoutMs = 20_000): Promise<T> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn();
+    if (ok(v)) return v;
+    if (Date.now() > until) throw new Error(`timeout: ${what}; last: ${JSON.stringify(v)}`);
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+let failed = false;
+try {
+  await step('вхід', async () => {
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/`);
+    if (!(await page.evaluate(() => self.crossOriginIsolated))) throw new Error('сторінка не cross-origin isolated: expo-sqlite у вебі не запрацює');
+    await page.getByPlaceholder('Email').fill(kom1.email);
+    await page.getByPlaceholder('Пароль').fill('wrong');
+    await text('Увійти').click();
+    await text('Неправильний email або пароль').waitFor();
+    await page.getByPlaceholder('Пароль').fill(kom1.password);
+    await text('Увійти').click();
+  });
+
+  await step('вибір складу', async () => {
+    await text('K1 · Склад Київ (комірник)').click();
+    await text('Приймання').waitFor();
+    // Перша синхронізація: довідник складу в локальній копії.
+    await waitFor('довідник', async () => (await text('Довідник ще не завантажено').count()) === 0, (v) => v);
+  });
+
+  await step('товар до комірки відхиляється', async () => {
+    await manual('BLT-M8x40');
+    await text('Спершу відскануйте комірку').waitFor();
+  });
+
+  await step('комірка не з зони приймання відхиляється', async () => {
+    await manual('A-01-1-1');
+    await text('Для приймання відскануйте комірку зони «Приймання»').waitFor();
+  });
+
+  await step('приймання 2 коробок і 5 штук болтів у RCV', async () => {
+    await manual('RCV');
+    await text('Комірка приймання RCV').waitFor();
+    await manual('BLT-M8x40');
+    await text('Болт М8×40 DIN 933').waitFor();
+    await page.getByLabel('Кількість').fill('205');
+    await page.getByLabel('Кількість').press('Enter');
+    await text('2 × Коробка + 5 шт (205 шт)').waitFor();
+    await text('Прийняти 205 шт').click();
+    await text(/^Прийнято: Болт/).waitFor();
+    const m = await waitFor('рух на сервері', movements, (v) => v.length === 1);
+    if (JSON.stringify(m) !== JSON.stringify([{ product: 'BLT-M8x40', from: null, to: 'RCV', qty: 205 }])) throw new Error(JSON.stringify(m));
+  });
+
+  await step('переміщення 120 шт з RCV в A-01-1-1', async () => {
+    await text('Переміщення').click();
+    await manual('RCV');
+    await text('Джерело: RCV').waitFor();
+    await manual('BLT-M8x40');
+    await text('За обліком у комірці: 2 × Коробка + 5 шт (205 шт)').waitFor();
+    await page.getByLabel('Кількість').fill('120');
+    await page.getByLabel('Кількість').press('Enter');
+    await manual('A-01-1-1');
+    await text(/^Перенесено: Болт/).waitFor();
+    // Джерело лишається активним.
+    await text('Скануйте товар або перенесіть усе з комірки').waitFor();
+    await waitFor('другий рух на сервері', movements, (v) => v.length === 2);
+  });
+
+  await step('перенести весь вміст RCV в A-01-1-2', async () => {
+    await text('Перенести весь вміст').click();
+    await text('Увесь вміст:').waitFor();
+    await text('Болт М8×40 DIN 933 — 85 шт').waitFor();
+    await manual('A-01-1-2');
+    await text(/^Перенесено весь вміст RCV → A-01-1-2/).waitFor();
+    const m = await waitFor('третій рух', movements, (v) => v.length === 3);
+    if (m[2]!.qty !== 85 || m[2]!.from !== 'RCV' || m[2]!.to !== 'A-01-1-2') throw new Error(JSON.stringify(m));
+  });
+
+  await step('довідка: комірка й товар', async () => {
+    await text('Довідка').click();
+    await manual('A-01-1-1');
+    await text('BLT-M8x40 · Болт М8×40 DIN 933 — 1 × Коробка + 20 шт (120 шт)').waitFor();
+    await manual('BLT-M8x40');
+    await text('A-01-1-1 — 1 × Коробка + 20 шт (120 шт)').waitFor();
+    await text('A-01-1-2 — 85 шт').waitFor();
+  });
+
+  await step('залишки сервера збігаються з журналом', async () => {
+    const r = await fake.db.query<{ n: number }>('select count(*)::int as n from stock_balance_mismatches()');
+    if (r.rows[0]!.n !== 0) throw new Error('stock_balance_mismatches');
+    const b = await fake.db.query<{ code: string; qty: number }>(
+      `select b.code, s.qty from stock_balances s join bins b on b.id = s.bin_id where s.qty <> 0 order by b.code`,
+    );
+    const got = JSON.stringify(b.rows);
+    const want = JSON.stringify([
+      { code: 'A-01-1-1', qty: 120 },
+      { code: 'A-01-1-2', qty: 85 },
+    ]);
+    if (got !== want) throw new Error(got);
+  });
+
+  await step('черга: усе відправлено', async () => {
+    await text(/^Черга \(0\)/).click();
+    await text('Синхронізувати зараз').waitFor();
+    await text('Синхронізувати зараз').click();
+    await waitFor('черга очищена', async () => text('Черга порожня').count(), (n) => n > 0);
+  });
+
+  await step('вихід', async () => {
+    await text('Вийти').click();
+    await page.getByPlaceholder('Пароль').waitFor();
+  });
+} catch (e) {
+  failed = true;
+  console.log('FAILED');
+  console.error(e instanceof Error ? e.message : e);
+} finally {
+  await browser.close();
+  await fake.close();
+  web.close();
+}
+
+const relevant = problems.filter((p) => !/Download the React DevTools/.test(p));
+if (relevant.length) {
+  console.log('\nПомилки в консолі браузера:');
+  for (const p of relevant) console.log(' -', p.slice(0, 400));
+}
+console.log(failed ? '\nE2E: FAILED' : '\nE2E: OK');
+process.exit(failed ? 1 : 0);

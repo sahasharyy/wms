@@ -103,6 +103,7 @@ const s = StyleSheet.create({
   manualRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   input: {
     flex: 1,
+    minWidth: 0, // інакше поле не стискається й виштовхує кнопку «Ввести» за край екрана
     minHeight: 56,
     borderRadius: 12,
     borderWidth: 1,

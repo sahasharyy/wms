@@ -30,10 +30,19 @@ export const rejectErrors: Record<string, string> = {
   writeoff_not_from_shipping: 'Списання — лише із зони відвантаження',
 };
 
+/** Українська множина: 1 операція, 2 операції, 5 операцій, 11 операцій, 21 операція. */
+export function plural(n: number, one: string, few: string, many: string): string {
+  const mod10 = Math.abs(n) % 10;
+  const mod100 = Math.abs(n) % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
+}
+
 export const syncStatus = {
   online: 'Онлайн',
   offline: 'Офлайн',
-  pending: (n: number) => `${n} операцій очікують відправки`,
+  pending: (n: number) => `${n} ${plural(n, 'операція очікує', 'операції очікують', 'операцій очікують')} відправки`,
   asOf: (time: string) => `станом на ${time}`,
   clockWarning: 'На телефоні неправильний час. Виправте дату й час у налаштуваннях',
 };

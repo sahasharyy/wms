@@ -16,6 +16,7 @@ packages/core/src/                     спільне ядро TypeScript (те�
   replica.ts     локальна копія даних складу (у пам'яті; на телефоні буде SQLite)
   sync.ts        цикл синхронізації: push пакетами → pull від курсора → очищення черги
   scan.ts        правила сканування «комірка + товар»
+  scan-flow.ts   кроки екрана сканування: приймання, переміщення, довідка
   documents.ts   виконання документа з журналу рухів
   i18n/uk.ts     українські тексти помилок і статусів
 tests/db/                              тести схеми в PGlite і симуляція офлайн-телефонів
@@ -38,6 +39,8 @@ npm run typecheck
 ```
 
 Тести бази працюють у PGlite (Postgres у процесі Node), Docker не потрібен. Заглушка Supabase Auth — у `tests/db/harness.ts`.
+
+`npm run e2e:web` — наскрізна перевірка застосунку в headless-браузері з фейковим Supabase на PGlite (потрібен Playwright із Chromium).
 
 ## Ключові рішення
 

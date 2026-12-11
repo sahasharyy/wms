@@ -9,3 +9,4 @@ export * from './sync';
 export * from './scan';
 export * from './documents';
 export * as uk from './i18n/uk';
+export * from './scan-flow';
