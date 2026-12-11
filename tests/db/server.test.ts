@@ -56,6 +56,20 @@ async function stock(db: Db, user: string, device: string, f: Fixture, product: 
 }
 
 describe('schema basics', () => {
+  test('profile is created from auth.users with full_name from metadata', async () => {
+    const db = await createDb();
+    const id = randomUUID();
+    await db.query('insert into auth.users (id, raw_user_meta_data) values ($1, $2)', [id, JSON.stringify({ full_name: ' Іван Петренко ' })]);
+    const p = await db.query<{ full_name: string; global_role: string | null; is_active: boolean }>(
+      'select full_name, global_role, is_active from profiles where user_id = $1',
+      [id],
+    );
+    expect(p.rows).toEqual([{ full_name: 'Іван Петренко', global_role: null, is_active: true }]);
+    const bare = randomUUID();
+    await db.query('insert into auth.users (id) values ($1)', [bare]);
+    expect((await db.query('select full_name from profiles where user_id = $1', [bare])).rows).toEqual([{ full_name: '' }]);
+  });
+
   test('warehouse gets service zones with default bins and valid labels', async () => {
     const { db, k1 } = await setup();
     const r = await db.query<{ code: string; type: string; label: string; rack_id: string | null }>(

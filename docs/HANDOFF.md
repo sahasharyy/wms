@@ -17,14 +17,19 @@
 | Мобільний застосунок Expo SDK 58: каркас, драйвер expo-sqlite, Supabase-клієнт, транспорт, стан і фонова синхронізація, екрани входу й вибору складу | написано, перевірка типів чиста, **на пристрої не запускалось** | `apps/mobile` |
 | Екран сканування `scan.tsx` (приймання / переміщення / довідка) і екран черги `queue.tsx` | написано за задумом нижче, перевірка типів чиста, **на пристрої не запускалось** | `apps/mobile/src/app/` |
 | Збирання бандла Metro (`expo export --platform android`) | збирається без `metro.config.js` (1262 модулі, 3,4 МБ Hermes); `@wms/core` і `@wms/local-db` у бандлі. `expo-doctor`: 18/20, дві невдалі перевірки потребують `exp.host` і React Native Directory, недоступних із хмарної сесії — повторити локально | — |
-| Проєкт Supabase (застосувати міграцію, користувачі) | **не зроблено** | — |
+| Тригер `auth.users` → `profiles`, seed складу K1, скрипт тестових користувачів, сторінка QR-міток | готово, протестовано в PGlite (41 тест); **на живому Supabase не запускалось** | `supabase/migrations/…0002_auth_profiles.sql`, `supabase/seed.sql`, `scripts/` |
+| Проєкт Supabase (створити, застосувати міграції й seed, користувачі) | **не зроблено** — потрібен доступ до акаунта Supabase | — |
 
 ## Наступні кроки (по порядку)
 
 1. ~~`scan.tsx`~~, ~~`queue.tsx`~~, ~~бандл~~ — зроблено 11.12.2026. Повторити `npx expo-doctor` з мережею, де доступний Expo API.
 2. Логіка кроків у `scan.tsx` живе в компоненті й не покрита тестами; якщо з'являться баги на пристрої — винести машину станів (приймання/переміщення) у `packages/core` і покрити vitest.
-3. **Проєкт Supabase:** застосувати міграцію; додати міграцію з тригером на `auth.users`, що створює рядок `profiles` (тоді в `tests/db/harness.ts` `createUser` має оновлювати профіль, а не вставляти, і в заглушку `auth.users` додати `raw_user_meta_data`); seed: склад, кілька товарів, два комірники. Вимкнути підтвердження email для тестових користувачів.
-4. **Сторінка з QR для тесту** — щоб сканувати на складі до появи адмінки (етап 2): згенерувати HTML/PDF з мітками seed-даних.
+3. **Проєкт Supabase** (код готовий, лишилось виконати з машини з доступом до акаунта):
+   1. Створити проєкт; в Authentication вимкнути публічну реєстрацію (Allow new users to sign up = off): тригер створює профіль кожному новому користувачеві, і хоча без `user_warehouses` профіль не бачить жодних даних, сторонні реєстрації не потрібні.
+   2. `supabase link` і `supabase db push` (або вставити обидві міграції в SQL Editor по черзі), потім `supabase/seed.sql`.
+   3. `SUPABASE_URL=… SUPABASE_SECRET_KEY=… npm run users:test` — створює `kom1`, `kom2` (комірники), `zav` (завідувач), `owner` (власник) з доменом `@wms.test` і підтвердженим email; пароль друкує один раз. Якщо Auth відхилить домен `.test`, задати `--domain` (через `npm run users:test -- --domain …`).
+   4. Ключі: у `apps/mobile/.env` — лише URL і publishable key; secret key — тільки в змінних оточення для скриптів.
+4. **Сторінка з QR:** `SUPABASE_URL=… SUPABASE_SECRET_KEY=… npm run labels` → `out/labels-K1.html`, друк A4 у масштабі 100 % (три мітки в ряд, QR ≈ 26 мм, під ним код для ручного введення). `npm run labels:local` — лише попередній перегляд на seed у PGlite: мітки там випадкові й зі живою базою не збігаються.
 5. **Development build** (expo-camera, expo-sqlite, expo-audio мають нативний код; перевірити, чи вистачає Expo Go, інакше `eas build --profile development`).
 6. **Гейт 1:** два справжні телефони офлайн по 500 операцій; тест сканування на реальному складі (2-й тиждень).
 
@@ -71,7 +76,7 @@ Node 24 (потрібен вбудований `node:sqlite` для тестів
 
 ```bash
 npm install
-npm test            # 38 тестів: ядро, локальна база (node:sqlite), схема й синхронізація (PGlite), симуляція двох офлайн-телефонів
+npm test            # 41 тест: ядро, локальна база (node:sqlite), схема й синхронізація (PGlite), симуляція двох офлайн-телефонів
 npm run typecheck   # корінь
 cd apps/mobile && npx tsc --noEmit   # мобільний застосунок
 ```
@@ -88,7 +93,10 @@ supabase/migrations/            схема, тригери, RLS, push_batch, pul
 packages/core/src/              ядро без платформних залежностей
 packages/local-db/src/          SqlDriver, migrate, SqliteOutboxStorage, SqliteReplica, createMutex
 packages/local-db/test/         драйвер node:sqlite і тести
-tests/db/                       harness (PGlite + заглушка auth), server.test.ts, offline-sim.test.ts
+tests/db/                       harness (PGlite + заглушка auth), server.test.ts, offline-sim.test.ts, seed.test.ts
+tests/labels-page.test.ts       вміст QR на сторінці міток = encodeQr ядра
+supabase/seed.sql               склад K1: 3 стелажі (30 комірок) + службові, 8 товарів, 6 упаковок
+scripts/                        create-test-users.ts, print-labels.ts, labels.ts (запуск .ts напряму, Node 24)
 apps/mobile/src/lib/            expo-driver, supabase, transport, feedback
 apps/mobile/src/state/app.tsx   AppProvider: локальна база, користувач, склад, черга, синхронізація
 apps/mobile/src/app/            маршрути Expo Router: _layout, index, login, warehouse, scan, queue
