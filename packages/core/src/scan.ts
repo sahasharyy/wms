@@ -1,0 +1,100 @@
+import { parseQr } from './labels';
+import { toBaseQty } from './units';
+import type { BinRow, PackUnitRow, ProductRow, UUID } from './types';
+
+export interface ScanLookup {
+  binByLabel(label: string): BinRow | undefined;
+  productByLabel(label: string): ProductRow | undefined;
+  packByLabel(label: string): PackUnitRow | undefined;
+  product(id: UUID): ProductRow | undefined;
+}
+
+export type ScanErrorCode =
+  | 'unknown_code'
+  | 'not_found'
+  | 'scan_bin_first'
+  | 'inactive_bin'
+  | 'other_warehouse'
+  | 'inactive_product'
+  | 'stale_pack'
+  | 'wrong_bin'
+  | 'wrong_product';
+
+export type ScanOutcome =
+  | { type: 'bin'; bin: BinRow }
+  | { type: 'item'; bin: BinRow; product: ProductRow; pack: PackUnitRow | null; qty_base: number }
+  | { type: 'rack'; label: string }
+  | { type: 'error'; code: ScanErrorCode };
+
+/** Що очікує поточний крок (наприклад, рядок листа відбору). */
+export interface ScanExpectation {
+  bin_id?: UUID;
+  product_id?: UUID;
+}
+
+/**
+ * Правила сканування з ТЗ:
+ * - товар без активної комірки не приймається;
+ * - остання відсканована комірка лишається активною;
+ * - упаковка одразу дає кількість за коефіцієнтом із довідника;
+ * - не та комірка / не той товар — помилка, активна комірка не змінюється.
+ */
+export class ScanSession {
+  activeBin: BinRow | null = null;
+  private expectation: ScanExpectation | null = null;
+
+  constructor(
+    private readonly lookup: ScanLookup,
+    private readonly warehouseId: UUID,
+  ) {}
+
+  expect(e: ScanExpectation | null): void {
+    this.expectation = e;
+  }
+
+  reset(): void {
+    this.activeBin = null;
+    this.expectation = null;
+  }
+
+  scan(raw: string): ScanOutcome {
+    const parsed = parseQr(raw);
+    if (parsed.kind === 'unknown') return err('unknown_code');
+
+    switch (parsed.kind) {
+      case 'rack':
+        return { type: 'rack', label: parsed.label };
+
+      case 'bin': {
+        const bin = this.lookup.binByLabel(parsed.label);
+        if (!bin) return err('not_found');
+        if (bin.warehouse_id !== this.warehouseId) return err('other_warehouse');
+        if (!bin.is_active) return err('inactive_bin');
+        if (this.expectation?.bin_id && this.expectation.bin_id !== bin.id) return err('wrong_bin');
+        this.activeBin = bin;
+        return { type: 'bin', bin };
+      }
+
+      case 'product':
+      case 'pack': {
+        let product: ProductRow | undefined;
+        let pack: PackUnitRow | null = null;
+        if (parsed.kind === 'pack') {
+          pack = this.lookup.packByLabel(parsed.label) ?? null;
+          if (!pack) return err('not_found');
+          if (!pack.is_active) return err('stale_pack');
+          product = this.lookup.product(pack.product_id);
+        } else {
+          product = this.lookup.productByLabel(parsed.label);
+        }
+        if (!product) return err('not_found');
+        if (!product.is_active) return err('inactive_product');
+        if (!this.activeBin) return err('scan_bin_first');
+        if (this.expectation?.product_id && this.expectation.product_id !== product.id) return err('wrong_product');
+        return { type: 'item', bin: this.activeBin, product, pack, qty_base: toBaseQty(1, pack?.factor ?? 1) };
+      }
+    }
+  }
+}
+
+const err = (code: ScanErrorCode): ScanOutcome => ({ type: 'error', code });

@@ -1,0 +1,21 @@
+import { Stack } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AppProvider } from '../state/app';
+
+export default function RootLayout() {
+  return (
+    <SafeAreaProvider>
+      <AppProvider>
+        <StatusBar style="dark" />
+        <Stack screenOptions={{ headerTitleStyle: { fontSize: 18 } }}>
+          <Stack.Screen name="index" options={{ headerShown: false }} />
+          <Stack.Screen name="login" options={{ title: 'Вхід', headerBackVisible: false }} />
+          <Stack.Screen name="warehouse" options={{ title: 'Вибір складу' }} />
+          <Stack.Screen name="scan" options={{ headerShown: false }} />
+          <Stack.Screen name="queue" options={{ title: 'Черга операцій' }} />
+        </Stack>
+      </AppProvider>
+    </SafeAreaProvider>
+  );
+}

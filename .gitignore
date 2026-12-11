@@ -1,0 +1,10 @@
+node_modules/
+*.log
+.env
+.env.*
+!.env.example
+.expo/
+dist/
+*.db
+*.db-wal
+*.db-shm

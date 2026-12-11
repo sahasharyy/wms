@@ -1,0 +1,100 @@
+export type UUID = string;
+
+export type ZoneType = 'storage' | 'receiving' | 'shipping' | 'defect' | 'transit';
+export type DocumentType = 'receipt' | 'shipment' | 'transfer' | 'inter_transfer' | 'inventory' | 'adjustment';
+export type DocumentStatus = 'draft' | 'open' | 'done' | 'cancelled';
+
+/** Рух у тому вигляді, як його відправляє телефон (push_batch.movements[]). */
+export interface MovementRecord {
+  id: UUID;
+  product_id: UUID;
+  from_bin_id: UUID | null;
+  to_bin_id: UUID | null;
+  qty_base: number;
+  document_id: UUID | null;
+  reason: string | null;
+  reverses_movement_id: UUID | null;
+  user_id: UUID;
+  device_seq: number;
+  created_at_device: string;
+}
+
+/** Перерахунок однієї комірки (push_batch.bin_counts[]). Порожній lines = комірка порожня. */
+export interface BinCountRecord {
+  id: UUID;
+  document_id: UUID;
+  bin_id: UUID;
+  user_id: UUID;
+  device_seq: number;
+  counted_at_device: string;
+  lines: Array<{ product_id: UUID; qty: number }>;
+}
+
+export interface PushBatch {
+  device_id: UUID;
+  device_name?: string;
+  device_clock: string;
+  movements: MovementRecord[];
+  bin_counts: BinCountRecord[];
+}
+
+export type PushResult =
+  | { id: UUID; status: 'accepted' | 'duplicate'; server_seq: number }
+  | { id: UUID; status: 'rejected'; error: string };
+
+export interface PushResponse {
+  server_time: string;
+  results: PushResult[];
+}
+
+export type SyncTable =
+  | 'warehouses'
+  | 'zones'
+  | 'racks'
+  | 'bins'
+  | 'products'
+  | 'pack_units'
+  | 'stock_balances'
+  | 'documents'
+  | 'document_lines';
+
+export interface Change {
+  table: SyncTable;
+  seq: number;
+  row: Record<string, any>;
+}
+
+export interface PullResponse {
+  changes: Change[];
+  cursor: number;
+  has_more: boolean;
+  server_time: string;
+}
+
+export interface BinRow {
+  id: UUID;
+  warehouse_id: UUID;
+  zone_id: UUID;
+  rack_id: UUID | null;
+  code: string;
+  label: string;
+  is_active: boolean;
+}
+
+export interface ProductRow {
+  id: UUID;
+  sku: string;
+  name: string;
+  base_unit: string;
+  label: string;
+  is_active: boolean;
+}
+
+export interface PackUnitRow {
+  id: UUID;
+  product_id: UUID;
+  name: string;
+  factor: number;
+  label: string;
+  is_active: boolean;
+}
