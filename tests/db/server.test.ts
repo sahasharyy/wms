@@ -56,6 +56,21 @@ async function stock(db: Db, user: string, device: string, f: Fixture, product: 
 }
 
 describe('schema basics', () => {
+  test('service_role (secret key) has explicit grants: reads and edits reference data', async () => {
+    const db = await createDb();
+    const f = await createWarehouse(db, 'S1');
+    await db.exec('set role service_role');
+    try {
+      const wh = await db.query<{ code: string }>('select code from warehouses where id = $1', [f.warehouseId]);
+      expect(wh.rows).toEqual([{ code: 'S1' }]);
+      await db.query('update products set name = $2 where id = $1', [f.products[0], 'Нова назва']);
+      const p = await db.query<{ name: string }>('select name from products where id = $1', [f.products[0]]);
+      expect(p.rows).toEqual([{ name: 'Нова назва' }]);
+    } finally {
+      await db.exec('reset role');
+    }
+  });
+
   test('profile is created from auth.users with full_name from metadata', async () => {
     const db = await createDb();
     const id = randomUUID();

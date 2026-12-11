@@ -18,18 +18,15 @@
 | Екран сканування `scan.tsx` (приймання / переміщення / довідка) і екран черги `queue.tsx` | написано за задумом нижче, перевірка типів чиста, **на пристрої не запускалось** | `apps/mobile/src/app/` |
 | Збирання бандла Metro (`expo export --platform android`) | збирається без `metro.config.js` (1262 модулі, 3,4 МБ Hermes); `@wms/core` і `@wms/local-db` у бандлі. `expo-doctor`: 18/20, дві невдалі перевірки потребують `exp.host` і React Native Directory, недоступних із хмарної сесії — повторити локально | — |
 | Тригер `auth.users` → `profiles`, seed складу K1, скрипт тестових користувачів, сторінка QR-міток | готово, протестовано в PGlite (41 тест); **на живому Supabase не запускалось** | `supabase/migrations/…0002_auth_profiles.sql`, `supabase/seed.sql`, `scripts/` |
-| Проєкт Supabase (створити, застосувати міграції й seed, користувачі) | **не зроблено** — потрібен доступ до акаунта Supabase | — |
+| Проєкт Supabase `WMS` (`hjlottenbucaerfnhpby`, eu-west-2) | міграції 0001–0004 і seed застосовано 11.12.2026 через Management API (записані в `supabase_migrations.schema_migrations`, тож `supabase db push` їх не повторить); публічна реєстрація вимкнена; користувачі kom1, kom2, zav, owner `@wms.test` створені й вхід перевірено; RLS від імені kom1 перевірено в базі; Security Advisor: лишились лише свідомі `SECURITY DEFINER` (push_batch, pull_changes і хелпери RLS) | dashboard Supabase |
 
 ## Наступні кроки (по порядку)
 
 1. ~~`scan.tsx`~~, ~~`queue.tsx`~~, ~~бандл~~ — зроблено 11.12.2026. Повторити `npx expo-doctor` з мережею, де доступний Expo API.
 2. Логіка кроків у `scan.tsx` живе в компоненті й не покрита тестами; якщо з'являться баги на пристрої — винести машину станів (приймання/переміщення) у `packages/core` і покрити vitest.
-3. **Проєкт Supabase** (код готовий, лишилось виконати з машини з доступом до акаунта):
-   1. Створити проєкт; в Authentication вимкнути публічну реєстрацію (Allow new users to sign up = off): тригер створює профіль кожному новому користувачеві, і хоча без `user_warehouses` профіль не бачить жодних даних, сторонні реєстрації не потрібні.
-   2. `supabase link` і `supabase db push` (або вставити обидві міграції в SQL Editor по черзі), потім `supabase/seed.sql`.
-   3. `SUPABASE_URL=… SUPABASE_SECRET_KEY=… npm run users:test` — створює `kom1`, `kom2` (комірники), `zav` (завідувач), `owner` (власник) з доменом `@wms.test` і підтвердженим email; пароль друкує один раз. Якщо Auth відхилить домен `.test`, задати `--domain` (через `npm run users:test -- --domain …`).
-   4. Ключі: у `apps/mobile/.env` — лише URL і publishable key; secret key — тільки в змінних оточення для скриптів.
-4. **Сторінка з QR:** `SUPABASE_URL=… SUPABASE_SECRET_KEY=… npm run labels` → `out/labels-K1.html`, друк A4 у масштабі 100 % (три мітки в ряд, QR ≈ 26 мм, під ним код для ручного введення). `npm run labels:local` — лише попередній перегляд на seed у PGlite: мітки там випадкові й зі живою базою не збігаються.
+3. ~~Проєкт Supabase~~ і ~~сторінка з QR~~ — зроблено 11.12.2026 (див. таблицю). Пароль тестових користувачів — у власника проєкту; secret key після тестового етапу відкликати й створити новий.
+   Нюанси, знайдені на живому проєкті: нові проєкти Supabase не видають `service_role` прав на нові таблиці (міграція 0004); у хмарній сесії Node-скриптам потрібен `NODE_USE_ENV_PROXY=1`, щоб `fetch` ішов через проксі.
+4. **Перша перевірка на телефоні в Expo Go:** `apps/mobile/.env` з URL і publishable key, `npx expo start`, вхід kom1, приймання в RCV → переміщення в A-01-1-1 → довідка; офлайн-режим і досинхронізація черги.
 5. **Development build** (expo-camera, expo-sqlite, expo-audio мають нативний код; перевірити, чи вистачає Expo Go, інакше `eas build --profile development`).
 6. **Гейт 1:** два справжні телефони офлайн по 500 операцій; тест сканування на реальному складі (2-й тиждень).
 
