@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { formatQty, uk, type OutboxEntry, type UUID } from '@wms/core';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
+import { GATE_TEST_ENABLED } from '../lib/gate';
 import { useApp } from '../state/app';
 
 const STATE_TEXT = { pending: 'Очікує відправки', sent: 'Відправлено', rejected: 'Відхилено' } as const;
@@ -125,6 +126,7 @@ export default function QueueScreen() {
               busy={busy || status.syncing}
               onPress={() => void sync()}
             />
+            {GATE_TEST_ENABLED && <BigButton title="Гейт 1: навантаження" variant="secondary" onPress={() => router.push('/gate')} />}
           </View>
         }
         ListEmptyComponent={<Text style={s.muted}>Черга порожня: усе відправлено й враховано в залишках.</Text>}

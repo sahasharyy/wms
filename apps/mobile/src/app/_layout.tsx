@@ -14,6 +14,7 @@ export default function RootLayout() {
           <Stack.Screen name="warehouse" options={{ title: 'Вибір складу' }} />
           <Stack.Screen name="scan" options={{ headerShown: false }} />
           <Stack.Screen name="queue" options={{ title: 'Черга операцій' }} />
+          <Stack.Screen name="gate" options={{ title: 'Гейт 1: навантаження' }} />
         </Stack>
       </AppProvider>
     </SafeAreaProvider>

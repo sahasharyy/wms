@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { parseArgs } from 'node:util';
+import { gateReport, type ServerDeviceRecord } from '../../packages/core/src/gate.ts';
 import { startFakeSupabase } from './fake-supabase.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
@@ -44,6 +45,7 @@ if (!args['skip-build'] || !existsSync(join(OUT, 'index.html'))) {
       // Змінні оточення мають пріоритет над apps/mobile/.env.
       EXPO_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${SUPABASE_PORT}`,
       EXPO_PUBLIC_SUPABASE_KEY: 'sb_publishable_e2e',
+      EXPO_PUBLIC_GATE_TEST: '1',
       CI: '1',
     },
   });
@@ -115,7 +117,8 @@ async function manual(text: string): Promise<void> {
   await manualInput().fill(text);
   await manualInput().press('Enter');
 }
-const text = (t: string | RegExp) => page.getByText(t).first();
+// Лише видимі: у стеку навігації лишаються приховані попередні екрани з тими самими написами.
+const text = (t: string | RegExp) => page.getByText(t).filter({ visible: true }).first();
 
 async function movements(): Promise<Array<{ product: string; from: string | null; to: string | null; qty: number }>> {
   const r = await fake.db.query<{ product: string; from: string | null; to: string | null; qty: number }>(
@@ -235,7 +238,41 @@ try {
     await waitFor('черга очищена', async () => text('Черга порожня').count(), (n) => n > 0);
   });
 
+  await step('гейт 1: офлайн-генерація, автосинхронізація, звіт', async () => {
+    await text('Гейт 1: навантаження').click();
+    await text('Генератор операцій').waitFor();
+    const deviceShort = (await page.getByText(/^[0-9a-f]{8}$/).filter({ visible: true }).first().textContent())!.trim();
+    const seqBefore = Number(await page.getByLabel('Останній номер операції').filter({ visible: true }).textContent());
+    const serverBefore = (await movements()).length;
+
+    await page.context().setOffline(true);
+    await text('Офлайн').waitFor();
+    await page.getByLabel('Кількість операцій').fill('60');
+    await text('Створити 60 операцій').click();
+    await text(/^Записано 60 операцій за/).waitFor({ timeout: 60_000 });
+    await text('60 операцій очікують відправки').waitFor();
+    const seqAfter = Number(await page.getByLabel('Останній номер операції').filter({ visible: true }).textContent());
+    if (seqAfter !== seqBefore + 60) throw new Error(`device_seq ${seqBefore} → ${seqAfter}`);
+    if ((await movements()).length !== serverBefore) throw new Error('офлайн-операції потрапили на сервер');
+
+    // Мережа повертається: черга має піти сама, без кнопки.
+    await page.context().setOffline(false);
+    const records = await waitFor(
+      'автосинхронізація після появи мережі',
+      async () =>
+        (await fake.db.query<{ device_id: string; device_seq: number }>('select device_id, device_seq::int as device_seq from movements')).rows.map(
+          (r): ServerDeviceRecord => ({ ...r, kind: 'movement' }),
+        ),
+      (rows) => rows.length === seqAfter,
+      60_000,
+    );
+    const [r] = gateReport(records, { [deviceShort]: seqAfter });
+    if (!r?.ok) throw new Error(JSON.stringify(r));
+    await text('Усе відправлено').waitFor();
+  });
+
   await step('вихід', async () => {
+    await page.goBack();
     await text('Вийти').click();
     await page.getByPlaceholder('Пароль').waitFor();
   });

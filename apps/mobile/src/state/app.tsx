@@ -12,7 +12,7 @@ import {
   type OutboxEntry,
   type UUID,
 } from '@wms/core';
-import { SqliteOutboxStorage, SqliteReplica, getJson, getOrCreateDeviceId, migrate, setJson, type SqlDriver } from '@wms/local-db';
+import { SqliteOutboxStorage, SqliteReplica, getJson, getMeta, getOrCreateDeviceId, migrate, setJson, type SqlDriver } from '@wms/local-db';
 import { openExpoDriver } from '../lib/expo-driver';
 import { supabase } from '../lib/supabase';
 import { AuthRequiredError, supabaseTransport } from '../lib/transport';
@@ -48,6 +48,8 @@ interface Ctx {
   status: SyncStatus;
   replica: SqliteReplica | null;
   entries: OutboxEntry[];
+  /** Ідентифікатор телефона і скільки операцій на ньому створено всього (останній device_seq) — для звірки гейту 1. */
+  device: { id: UUID; seq: number } | null;
   /** Знімок із сервера + черга. */
   balances: Map<BalanceKey, number>;
   login(email: string, password: string): Promise<void>;
@@ -83,6 +85,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<LocalUser | null>(null);
   const [warehouse, setWarehouse] = useState<LocalWarehouse | null>(null);
   const [entries, setEntries] = useState<OutboxEntry[]>([]);
+  const [deviceSeq, setDeviceSeq] = useState(0);
   const [replicaVersion, setReplicaVersion] = useState(0);
   const [status, setStatus] = useState<SyncStatus>({
     online: false,
@@ -120,6 +123,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!core) return;
     const list = await core.outbox.entries();
     setEntries(list);
+    setDeviceSeq(Number((await getMeta(core.db, 'device_seq')) ?? '0'));
     setStatus((s) => ({
       ...s,
       pending: list.filter((e) => e.state === 'pending').length,
@@ -307,6 +311,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     status,
     replica: core?.replica ?? null,
     entries,
+    device: core ? { id: core.deviceId, seq: deviceSeq } : null,
     balances,
     login,
     logout,

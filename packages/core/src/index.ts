@@ -10,3 +10,4 @@ export * from './scan';
 export * from './documents';
 export * as uk from './i18n/uk';
 export * from './scan-flow';
+export * from './gate';
