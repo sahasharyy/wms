@@ -121,7 +121,12 @@ let e2eDeviceSeq = 0;
 const e2eDevice = crypto.randomUUID();
 async function pushMoves(moves: Array<{ sku: string; from: string | null; to: string | null; qty: number; doc?: string }>) {
   const user = stack.users.kom1!;
-  const bin = (code: string | null) => (code ? q(`select id from bins where code = '${code}' and warehouse_id = (select id from warehouses where code = 'K1')`) : null);
+  // Комірка — «КОД» на K1 або «СКЛАД/КОД».
+  const bin = (code: string | null) => {
+    if (!code) return null;
+    const [wh, c] = code.includes('/') ? code.split('/') : ['K1', code];
+    return q(`select id from bins where code = '${c}' and warehouse_id = (select id from warehouses where code = '${wh}')`);
+  };
   const res = await fetch(`${stack.url}/rest/v1/rpc/push_batch`, {
     method: 'POST',
     headers: { authorization: `Bearer ${stack.token(user)}`, 'content-type': 'application/json' },
@@ -460,6 +465,38 @@ try {
     await page.getByLabel('Роль на складі K1: Комірник 1').selectOption('warehouse_manager');
     for (let i = 0; i < 30 && q(`select role from user_warehouses uw join profiles p on p.user_id = uw.user_id where p.full_name = 'Комірник 1'`) !== 'warehouse_manager'; i++) await page.waitForTimeout(100);
     expectEq(q(`select role from user_warehouses uw join profiles p on p.user_id = uw.user_id where p.full_name = 'Комірник 1'`), 'warehouse_manager', 'роль у базі');
+    await logout();
+  });
+
+  await step('між складами: документ, відправка в «В дорозі» отримувача, часткове приймання, звіт «В дорозі»', async () => {
+    const year = String(new Date().getFullYear() % 100).padStart(2, '0');
+    const number = `МП-K1-${year}-00001`;
+    await login(stack.users.owner!);
+    await nav('Між складами');
+    await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K1 · Склад Київ' });
+    await page.getByText('Переміщень між складами ще немає').waitFor();
+    await page.getByRole('link', { name: 'Нове переміщення' }).click();
+    await page.getByRole('heading', { name: 'Нове переміщення між складами' }).waitFor();
+    await page.getByLabel('Склад-отримувач').selectOption({ label: 'K9 · Склад E2E' });
+    await page.getByLabel('Товар для документа').fill('TAPE-50');
+    await page.getByLabel('Кількість нової позиції').fill('5');
+    await page.getByRole('button', { name: 'Додати', exact: true }).click();
+    await page.getByRole('button', { name: 'Створити документ' }).click();
+    await page.getByRole('heading', { name: `Переміщення ${number}` }).waitFor();
+    const docId = q(`select id from documents where number = '${number}'`);
+    expectEq(q(`select w.code from documents d join warehouses w on w.id = d.counterpart_warehouse_id where d.id = '${docId}'`), 'K9', 'отримувач');
+
+    // Комірник K1 відправляє 5 шт у «В дорозі» K9; комірник K9 приймає 3.
+    await pushMoves([{ sku: 'TAPE-50', from: 'A-01-1-1', to: 'K9/TRN', qty: 5, doc: docId }]);
+    q(`insert into user_warehouses (user_id, warehouse_id, role) values ('${stack.users.kom1!.id}', (select id from warehouses where code = 'K9'), 'storekeeper')`);
+    await pushMoves([{ sku: 'TAPE-50', from: 'K9/TRN', to: 'K9/RCV', qty: 3, doc: docId }]);
+    await page.reload();
+    await page.getByRole('row', { name: /TAPE-50.*5.*5.*3.*відправлено/ }).waitFor();
+
+    await nav('Між складами');
+    await page.getByRole('heading', { name: 'В дорозі' }).waitFor();
+    await page.getByRole('row', { name: new RegExp(`${number}.*K1 → K9.*TAPE-50.*5.*3.*2`) }).waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-transfers.png`), fullPage: true });
     await logout();
   });
 

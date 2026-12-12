@@ -13,6 +13,7 @@ const NAV: Array<{ href: string; title: string; show?: (a: ReturnType<typeof use
   { href: '/products/', title: 'Товари' },
   { href: '/documents/', title: 'Приймання' },
   { href: '/shipments/', title: 'Відвантаження' },
+  { href: '/transfers/', title: 'Між складами' },
   { href: '/plan/', title: 'План складу' },
   { href: '/labels/', title: 'Етикетки' },
   { href: '/warehouses/', title: 'Склади' },

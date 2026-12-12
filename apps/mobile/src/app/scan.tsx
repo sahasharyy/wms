@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Redirect, router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ScanFlow, liveDocumentProgress, unsyncedMovements, type DocumentRow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
+import { ScanFlow, balanceKey, documentFitsMode, liveDocumentProgress, unsyncedMovements, type DocumentRow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
 import type { SqliteReplica } from '@wms/local-db';
 import { Scanner } from '../components/Scanner';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
@@ -257,12 +257,24 @@ function DocumentPicker({
   busy: boolean;
   onSelect: (d: DocumentRow | null) => void;
 }) {
-  const { entries, replicaVersion } = useApp();
+  const { entries, replicaVersion, balances, warehouse } = useApp();
   const [picking, setPicking] = useState(false);
+  const mode = type === 'shipment' ? 'pick' : 'receive';
+  // Разом із документами свого типу — міжскладські переміщення: вихідні для відбору, вхідні для приймання.
   const docs = useMemo(() => {
     void replicaVersion;
-    return replica.openDocuments(warehouseId, type);
-  }, [replica, warehouseId, type, replicaVersion]);
+    return [...replica.openDocuments(warehouseId, type), ...replica.openDocuments(warehouseId, 'inter_transfer').filter((d) => documentFitsMode(d, mode, warehouseId))];
+  }, [replica, warehouseId, type, mode, replicaVersion]);
+  const incoming = selected?.type === 'inter_transfer' && selected.counterpart_warehouse_id === warehouseId;
+  const ownTransit = useMemo(() => {
+    void replicaVersion;
+    return replica.binsOf(warehouseId).find((b) => replica.zoneType(b.zone_id) === 'transit') ?? null;
+  }, [replica, warehouseId, replicaVersion]);
+  const counterpartCode = (d: DocumentRow) => {
+    const other = d.warehouse_id === warehouseId ? d.counterpart_warehouse_id : d.warehouse_id;
+    const w = other ? replica.get<{ code: string }>('warehouses', other) : undefined;
+    return d.warehouse_id === warehouseId ? `→ ${w?.code ?? '?'}` : `${w?.code ?? '?'} → ${warehouse?.code ?? ''}`;
+  };
   const progress = useMemo(() => {
     void replicaVersion;
     if (!selected) return [];
@@ -300,7 +312,9 @@ function DocumentPicker({
           {docs.map((d) => (
             <Pressable key={d.id} accessibilityRole="button" style={[s.docItem, selected?.id === d.id && s.docItemActive]} onPress={() => choose(d)}>
               <Text style={s.strong}>{d.number}</Text>
-              {(d.external_ref || d.note) && <Text style={s.muted}>{[d.external_ref, d.note].filter(Boolean).join(' · ')}</Text>}
+              {(d.type === 'inter_transfer' || d.external_ref || d.note) && (
+                <Text style={s.muted}>{[d.type === 'inter_transfer' ? `Між складами ${counterpartCode(d)}` : null, d.external_ref, d.note].filter(Boolean).join(' · ')}</Text>
+              )}
             </Pressable>
           ))}
         </View>
@@ -311,6 +325,16 @@ function DocumentPicker({
           const product = replica.product(p.product_id);
           const color = p.status === 'complete' ? colors.ok : p.status === 'over' || p.status === 'unplanned' ? colors.warn : colors.text;
           const unit = product?.base_unit || 'шт';
+          if (incoming) {
+            // Отримувач: «done» сервера — відправлено; що ще їде — залишок своєї комірки «В дорозі».
+            const inTransit = ownTransit ? (balances.get(balanceKey(p.product_id, ownTransit.id)) ?? 0) : 0;
+            return (
+              <Text key={p.product_id} style={s.line}>
+                {product ? product.name : p.product_id.slice(0, 8)} — відправлено {p.done}
+                {p.expected === null ? '' : ` з ${p.expected}`} {unit} · у дорозі {inTransit}
+              </Text>
+            );
+          }
           const qty = p.expected === null ? `${p.done} ${unit}` : `${p.done} / ${p.expected} ${unit}`;
           return (
             <Text key={p.product_id} style={[s.line, { color }]}>
@@ -328,27 +352,43 @@ function PickPanel({ flow, qtyText }: { flow: ScanFlow; qtyText: (p: ProductRow,
   const step = useSyncExternalStore(flow.subscribe, flow.getState);
   const [shortage, setShortage] = useState(false);
   useEffect(() => setShortage(false), [step.card?.product.id, step.bin?.id]);
+  const transfer = step.document?.type === 'inter_transfer';
   const lines = flow.pickList();
+  const toSend = transfer ? flow.transferRemaining() : [];
   const book = step.card && step.bin ? flow.bookQty(step.card.product.id, step.bin.id) : null;
   const alternatives = shortage ? flow.pickAlternatives() : [];
   return (
     <>
       <Card>
         <Text style={s.label}>Куди класти</Text>
-        <Text style={s.big}>{step.target ? step.target.code : 'Відскануйте комірку зони «Відвантаження»'}</Text>
+        <Text style={s.big}>
+          {transfer ? (step.target ? 'В дорозі до складу-отримувача' : 'Комірки «В дорозі» отримувача немає') : step.target ? step.target.code : 'Відскануйте комірку зони «Відвантаження»'}
+        </Text>
       </Card>
-      <Card>
-        <Text style={s.label}>Лист відбору</Text>
-        {lines.length === 0 && <Text style={s.muted}>Усе за листом відібрано</Text>}
-        {lines.map((l) => (
-          <Text key={`${l.bin_id}|${l.product_id}`} style={[s.line, step.bin?.id === l.bin_id && s.strong]}>
-            {l.bin?.code ?? '?'} — {l.product ? `${l.product.name}, ${qtyText(l.product, l.qty)}` : l.qty}
-          </Text>
-        ))}
-      </Card>
+      {transfer ? (
+        <Card>
+          <Text style={s.label}>Відправити</Text>
+          {toSend.length === 0 && <Text style={s.muted}>Усе за документом відправлено</Text>}
+          {toSend.map((l) => (
+            <Text key={l.product_id} style={s.line}>
+              {l.product ? `${l.product.name}, ${qtyText(l.product, l.qty)}` : l.qty}
+            </Text>
+          ))}
+        </Card>
+      ) : (
+        <Card>
+          <Text style={s.label}>Лист відбору</Text>
+          {lines.length === 0 && <Text style={s.muted}>Усе за листом відібрано</Text>}
+          {lines.map((l) => (
+            <Text key={`${l.bin_id}|${l.product_id}`} style={[s.line, step.bin?.id === l.bin_id && s.strong]}>
+              {l.bin?.code ?? '?'} — {l.product ? `${l.product.name}, ${qtyText(l.product, l.qty)}` : l.qty}
+            </Text>
+          ))}
+        </Card>
+      )}
       <Card>
         <Text style={s.label}>Комірка відбору</Text>
-        <Text style={s.big}>{step.bin ? step.bin.code : 'Відскануйте комірку з листа'}</Text>
+        <Text style={s.big}>{step.bin ? step.bin.code : transfer ? 'Відскануйте комірку, звідки берете' : 'Відскануйте комірку з листа'}</Text>
         {step.bin && !step.card && <Text style={s.muted}>Скануйте товар</Text>}
         {step.card && (
           <>
@@ -357,8 +397,12 @@ function PickPanel({ flow, qtyText }: { flow: ScanFlow; qtyText: (p: ProductRow,
               <Text style={[s.muted, step.card.qty > book && { color: colors.warn }]}>За обліком у комірці: {qtyText(step.card.product, Math.max(book, 0))}</Text>
             )}
             <QtyEditor qty={step.card.qty} onChange={(n) => flow.setQty(n)} caption={qtyText(step.card.product, step.card.qty)} />
-            <BigButton title={`Відібрати ${step.card.qty} ${step.card.product.base_unit || 'шт'}`} busy={step.busy} onPress={() => void flow.acceptPick()} />
-            <BigButton title="Нестача: де ще є" variant="secondary" onPress={() => setShortage((v) => !v)} />
+            <BigButton
+              title={`${transfer ? 'Відправити' : 'Відібрати'} ${step.card.qty} ${step.card.product.base_unit || 'шт'}`}
+              busy={step.busy}
+              onPress={() => void flow.acceptPick()}
+            />
+            {!transfer && <BigButton title="Нестача: де ще є" variant="secondary" onPress={() => setShortage((v) => !v)} />}
             {shortage && (
               <View style={s.hints}>
                 <Text style={s.muted}>Доступно станом на останню синхронізацію:</Text>

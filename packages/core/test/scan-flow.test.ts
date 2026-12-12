@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from 'vitest';
 import {
   MemoryReplica,
   ScanFlow,
+  documentFitsMode,
   applyMovements,
   balanceKey,
   encodeQr,
@@ -28,6 +29,8 @@ const L = {
   boltBox: 'BX000001',
   stale: 'ST000001',
   shp: 'SHP00001',
+  trn: 'TRN00001',
+  trn2: 'TRN00002',
 };
 
 function replica(): MemoryReplica {
@@ -42,6 +45,15 @@ function replica(): MemoryReplica {
     { table: 'zones', seq: 0, row: { id: 'z-a', warehouse_id: WH, type: 'storage' } },
     { table: 'zones', seq: 0, row: { id: 'z-shp', warehouse_id: WH, type: 'shipping' } },
     bin('shp', 'SHP', L.shp, 'z-shp'),
+    { table: 'zones', seq: 0, row: { id: 'z-trn', warehouse_id: WH, type: 'transit' } },
+    { table: 'zones', seq: 0, row: { id: 'z-trn2', warehouse_id: 'wh-2', type: 'transit' } },
+    bin('trn', 'TRN', L.trn, 'z-trn'),
+    bin('trn2', 'TRN', L.trn2, 'z-trn2', { warehouse_id: 'wh-2' }),
+    { table: 'documents', seq: 0, row: { id: 'tr1', type: 'inter_transfer', warehouse_id: WH, counterpart_warehouse_id: 'wh-2', status: 'open', number: 'МП-K1-26-00001', note: '', external_ref: null, created_at: '2026-12-11T00:00:00Z' } },
+    { table: 'document_lines', seq: 0, row: { id: 'tl1', document_id: 'tr1', line_no: 1, product_id: 'bolt', bin_id: null, qty_expected: 10 } },
+    { table: 'document_totals', seq: 0, row: { document_id: 'tr1', product_id: 'bolt', qty_done: 3 } },
+    { table: 'documents', seq: 0, row: { id: 'tr2', type: 'inter_transfer', warehouse_id: 'wh-2', counterpart_warehouse_id: WH, status: 'open', number: 'МП-K2-26-00001', note: '', external_ref: null, created_at: '2026-12-11T00:00:00Z' } },
+    { table: 'document_lines', seq: 0, row: { id: 'tl2', document_id: 'tr2', line_no: 1, product_id: 'nut', bin_id: null, qty_expected: 5 } },
     { table: 'documents', seq: 0, row: { id: 'ship1', type: 'shipment', warehouse_id: WH, counterpart_warehouse_id: null, status: 'open', number: 'ВД-K1-26-00001', note: '', external_ref: null, created_at: '2026-12-11T00:00:00Z' } },
     { table: 'document_lines', seq: 0, row: { id: 'sl1', document_id: 'ship1', line_no: 1, product_id: 'bolt', bin_id: null, qty_expected: 12 } },
     { table: 'reservations', seq: 0, row: { id: 'rs2', document_id: 'ship1', product_id: 'bolt', bin_id: 'a2', qty: 7 } },
@@ -428,6 +440,47 @@ describe('pick', () => {
     expect(h.flow.state.document).toBeNull();
     await h.flow.setMode('pick');
     expect(h.flow.state.document?.id).toBe('ship1');
+  });
+});
+
+describe('inter-warehouse transfer', () => {
+  test('documents fit modes by direction', () => {
+    const r = replica();
+    expect([documentFitsMode(r.document('tr1')!, 'pick', WH), documentFitsMode(r.document('tr1')!, 'receive', WH)]).toEqual([true, false]);
+    expect([documentFitsMode(r.document('tr2')!, 'pick', WH), documentFitsMode(r.document('tr2')!, 'receive', WH)]).toEqual([false, true]);
+  });
+
+  test('dispatch goes to the receiver transit bin without scanning it; remaining = plan − sent − own queue', async () => {
+    await h.flow.setMode('pick');
+    await h.flow.setDocument(replica().document('tr1')!);
+    expect(h.flow.state.target?.id).toBe('trn2');
+    expect(h.flow.transferRemaining().map((r) => [r.product_id, r.qty])).toEqual([['bolt', 7]]);
+    await h.flow.scan(qr.bin('rcv'));
+    expect(last()).toEqual({ ok: false, text: flowText.transferWrongZone });
+    await h.flow.scan(qr.bin('a1'));
+    await h.flow.scan(qr.product('nut'));
+    expect(last()).toEqual({ ok: false, text: flowText.pickProductNotInOrder });
+    await h.flow.scan(qr.product('bolt'));
+    expect(h.flow.state.card?.qty).toBe(7);
+    await h.flow.acceptPick();
+    expect(h.recorded).toEqual([[{ product_id: 'bolt', from_bin_id: 'a1', to_bin_id: 'trn2', qty_base: 7, document_id: 'tr1' }]]);
+    expect(h.flow.transferRemaining()).toEqual([]);
+  });
+
+  test('receiving takes from the own transit bin; more than in transit asks first', async () => {
+    h.balances.set(balanceKey('nut', 'trn'), 5);
+    await h.flow.setDocument(replica().document('tr2')!);
+    await h.flow.scan(qr.bin('rcv'));
+    await h.flow.scan(qr.product('nut'));
+    h.flow.setQty(4);
+    await h.flow.acceptReceive();
+    expect(h.recorded).toEqual([[{ product_id: 'nut', from_bin_id: 'trn', to_bin_id: 'rcv', qty_base: 4, document_id: 'tr2' }]]);
+    await h.flow.scan(qr.product('nut'));
+    h.flow.setQty(2);
+    h.answers.push(false);
+    await h.flow.acceptReceive();
+    expect(h.confirms).toEqual([flowText.overTransitTitle]);
+    expect(h.recorded).toHaveLength(1);
   });
 });
 

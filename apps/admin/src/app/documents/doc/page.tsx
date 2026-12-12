@@ -10,17 +10,20 @@ import {
   DOCUMENT_STATUS_NAMES,
   LINE_STATUS_NAMES,
   completeShipment,
+  loadAllWarehouses,
   loadDocument,
   loadPickList,
   releaseShipment,
   saveDocument,
   setDocumentStatus,
   type PickLine,
+  type TransferProgressRow,
   type Shortage,
   type DocumentLine,
   type DocumentRow,
   type ProgressRow,
 } from '@/lib/documents';
+import { DOC_BASE } from '@/components/DocumentList';
 import { humanError } from '@/lib/errors';
 import { downloadLabelsPdf, loadPrintSettings, savePrintSettings, type PrintSettings } from '@/lib/labels-pdf';
 import { loadProducts } from '@/lib/products';
@@ -67,18 +70,23 @@ function DocumentEditor() {
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<string>();
   const [pickList, setPickList] = useState<PickLine[]>([]);
+  const [transferProgress, setTransferProgress] = useState<TransferProgressRow[]>([]);
+  const [counterpart, setCounterpart] = useState('');
+  const [allWarehouses, setAllWarehouses] = useState<Array<{ id: string; code: string; name: string }>>([]);
   const [shortages, setShortages] = useState<Shortage[]>();
 
   const load = useCallback(async () => {
     setError(undefined);
     try {
-      const [prods, loaded] = await Promise.all([loadProducts(), id ? loadDocument(id) : Promise.resolve(null)]);
+      const [prods, loaded, whs] = await Promise.all([loadProducts(), id ? loadDocument(id) : Promise.resolve(null), loadAllWarehouses()]);
       setProducts(prods);
+      setAllWarehouses(whs);
       if (loaded) {
         setDoc(loaded.doc);
         setProgress(loaded.progress);
         setLines(loaded.lines.map(toEdit));
         setPickList(loaded.doc.type === 'shipment' ? await loadPickList(loaded.doc.id) : []);
+        setTransferProgress(loaded.transfer);
         setForm({ number: loaded.doc.number, note: loaded.doc.note, external_ref: loaded.doc.external_ref ?? '' });
       } else {
         setDoc(null);
@@ -100,8 +108,11 @@ function DocumentEditor() {
 
   const warehouseId = doc?.warehouse_id ?? newWarehouse ?? '';
   const warehouse = warehouses.find((w) => w.id === warehouseId);
-  const type: 'receipt' | 'shipment' = doc ? (doc.type === 'shipment' ? 'shipment' : 'receipt') : params.get('type') === 'shipment' ? 'shipment' : 'receipt';
+  const typeParam = doc?.type ?? params.get('type');
+  const type: 'receipt' | 'shipment' | 'inter_transfer' = typeParam === 'shipment' || typeParam === 'inter_transfer' ? typeParam : 'receipt';
   const isShipment = type === 'shipment';
+  const isTransfer = type === 'inter_transfer';
+  const qtyRequired = isShipment || isTransfer;
   const open = !doc || doc.status === 'open' || doc.status === 'draft';
   const manages = !!warehouse && access.canManageWarehouse(warehouse.id);
   // Дзеркало can_edit_document у базі: завідувач, або автор-менеджер чернетки замовлення.
@@ -109,7 +120,11 @@ function DocumentEditor() {
     open &&
     !!warehouse &&
     (manages || (isShipment && (doc ? doc.status === 'draft' && doc.created_by === session?.user.id && access.canCreateShipment(warehouse.id) : access.canCreateShipment(warehouse.id))));
-  const listHref = isShipment ? '/shipments/' : '/documents/';
+  const listHref = isShipment ? '/shipments/' : isTransfer ? '/transfers/' : '/documents/';
+  const whLabel = (wid: string | null | undefined) => {
+    const w = allWarehouses.find((x) => x.id === wid);
+    return w ? `${w.code} · ${w.name}` : '?';
+  };
   const productById = useMemo(() => new Map((products ?? []).map((p) => [p.id, p])), [products]);
 
   if (loading) return <Spinner />;
@@ -122,24 +137,25 @@ function DocumentEditor() {
   };
   const badQty = lines.some((l) => {
     const q = parseQty(l.qty);
-    return q === 'bad' || (isShipment && !q);
+    return q === 'bad' || (qtyRequired && !q);
   });
 
   async function save(e?: FormEvent) {
     e?.preventDefault();
-    if (badQty) return setError(isShipment ? 'Кількість у замовленні — ціле число більше нуля' : 'Кількість — ціле число без знаків; порожньо — приймання всліпу');
+    if (badQty) return setError(qtyRequired ? 'Кількість — ціле число більше нуля' : 'Кількість — ціле число без знаків; порожньо — приймання всліпу');
+    if (isTransfer && !doc && !counterpart) return setError('Оберіть склад-отримувач');
     setBusy(true);
     setError(undefined);
     try {
       const res = await saveDocument({
-        ...(doc ? { id: doc.id } : { warehouse_id: warehouseId, type }),
+        ...(doc ? { id: doc.id } : { warehouse_id: warehouseId, type, ...(isTransfer ? { counterpart_warehouse_id: counterpart } : {}) }),
         number: form.number,
         note: form.note,
         external_ref: form.external_ref,
         lines: lines.map((l) => ({ product_id: l.product_id, qty_expected: parseQty(l.qty) as number | null })),
       });
       setSaved(doc ? 'Збережено' : `Створено ${res.number}`);
-      if (!doc) router.replace(`${isShipment ? '/shipments/doc/' : '/documents/doc/'}?id=${res.id}`);
+      if (!doc) router.replace(`${DOC_BASE[type]}?id=${res.id}`);
       else await load();
     } catch (err) {
       setError(humanError(err));
@@ -188,7 +204,18 @@ function DocumentEditor() {
   const doneBy = new Map(progress.map((p) => [p.product_id, p.qty_done]));
   const planned = new Set(lines.map((l) => l.product_id));
   const unplanned = progress.filter((p) => !planned.has(p.product_id) && p.qty_done !== 0);
-  const title = isShipment ? (doc ? `Відвантаження ${doc.number}` : 'Нове замовлення') : doc ? `Приймання ${doc.number}` : 'Нове приймання';
+  const title = isShipment
+    ? doc
+      ? `Відвантаження ${doc.number}`
+      : 'Нове замовлення'
+    : isTransfer
+      ? doc
+        ? `Переміщення ${doc.number}`
+        : 'Нове переміщення між складами'
+      : doc
+        ? `Приймання ${doc.number}`
+        : 'Нове приймання';
+  const received = new Map(transferProgress.map((t) => [t.product_id, t.received]));
 
   return (
     <>
@@ -233,7 +260,25 @@ function DocumentEditor() {
             <Field label="Номер" hint={doc ? undefined : 'Порожньо — видасть база'}>
               <input value={form.number} placeholder="автоматично" disabled={!canEdit} onChange={(e) => (setForm({ ...form, number: e.target.value }), setDirty(true))} maxLength={60} />
             </Field>
-            <Field label={isShipment ? 'Замовлення клієнта' : 'Накладна постачальника'}>
+            {isTransfer ? (
+              <Field label="Склад-отримувач">
+                {doc ? (
+                  <input value={whLabel(doc.counterpart_warehouse_id)} disabled />
+                ) : (
+                  <select value={counterpart} onChange={(e) => (setCounterpart(e.target.value), setDirty(true))} aria-label="Склад-отримувач">
+                    <option value="">— оберіть —</option>
+                    {allWarehouses
+                      .filter((w) => w.id !== warehouseId)
+                      .map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.code} · {w.name}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </Field>
+            ) : null}
+            <Field label={isShipment ? 'Замовлення клієнта' : isTransfer ? 'Підстава' : 'Накладна постачальника'}>
               <input value={form.external_ref} disabled={!canEdit} onChange={(e) => (setForm({ ...form, external_ref: e.target.value }), setDirty(true))} maxLength={120} />
             </Field>
             <Field label="Примітка">
@@ -248,7 +293,9 @@ function DocumentEditor() {
             <p className="muted">
               {isShipment
                 ? 'Позицій ще немає. Додайте товари з довідника й кількості; далі завідувач сформує лист відбору.'
-                : 'Позицій ще немає. Додайте товари з довідника; кількість можна лишити порожньою — тоді комірник прийматиме всліпу.'}
+                : isTransfer
+                  ? 'Позицій ще немає. Додайте товари й кількості: комірник складу-відправника відправить їх у дорогу, отримувач прийме у свою зону приймання.'
+                  : 'Позицій ще немає. Додайте товари з довідника; кількість можна лишити порожньою — тоді комірник прийматиме всліпу.'}
             </p>
           ) : (
             <div className="table-wrap">
@@ -257,8 +304,9 @@ function DocumentEditor() {
                   <tr>
                     <th>Артикул</th>
                     <th>Назва</th>
-                    <th className="num">{isShipment ? 'Замовлено' : 'Очікується'}</th>
-                    <th className="num">{isShipment ? 'Відібрано' : 'Прийнято'}</th>
+                    <th className="num">{isShipment ? 'Замовлено' : isTransfer ? 'План' : 'Очікується'}</th>
+                    <th className="num">{isShipment ? 'Відібрано' : isTransfer ? 'Відправлено' : 'Прийнято'}</th>
+                    {isTransfer ? <th className="num">Прийнято</th> : null}
                     <th>Стан</th>
                     {canEdit ? <th /> : null}
                   </tr>
@@ -278,8 +326,8 @@ function DocumentEditor() {
                             <input
                               value={l.qty}
                               inputMode="numeric"
-                              placeholder={isShipment ? '' : 'всліпу'}
-                              aria-label={`${isShipment ? 'Замовлено' : 'Очікується'}: ${p?.sku ?? ''}`}
+                              placeholder={qtyRequired ? '' : 'всліпу'}
+                              aria-label={`${isShipment ? 'Замовлено' : isTransfer ? 'План' : 'Очікується'}: ${p?.sku ?? ''}`}
                               aria-invalid={qty === 'bad'}
                               onChange={(e) => edit((ls) => ls.map((x, j) => (j === i ? { ...x, qty: e.target.value } : x)))}
                               style={{ width: 110, textAlign: 'right' }}
@@ -292,8 +340,9 @@ function DocumentEditor() {
                           {p && qty !== 'bad' && qty !== null ? <span className="muted"> {p.base_unit}</span> : null}
                         </td>
                         <td className="num">{fmt.format(done)}</td>
+                        {isTransfer ? <td className="num">{fmt.format(received.get(l.product_id) ?? 0)}</td> : null}
                         <td>
-                          <span className={`badge badge-line-${st}`}>{isShipment && st === 'complete' ? 'відібрано' : LINE_STATUS_NAMES[st]}</span>
+                          <span className={`badge badge-line-${st}`}>{st === 'complete' && isShipment ? 'відібрано' : st === 'complete' && isTransfer ? 'відправлено' : LINE_STATUS_NAMES[st]}</span>
                         </td>
                         {canEdit ? (
                           <td>
@@ -313,6 +362,7 @@ function DocumentEditor() {
                         <td>{p?.name ?? ''}</td>
                         <td className="num muted">—</td>
                         <td className="num">{fmt.format(u.qty_done)}</td>
+                        {isTransfer ? <td className="num">{fmt.format(received.get(u.product_id) ?? 0)}</td> : null}
                         <td>
                           <span className="badge badge-line-unplanned">{LINE_STATUS_NAMES.unplanned}</span>
                         </td>
@@ -324,7 +374,7 @@ function DocumentEditor() {
               </table>
             </div>
           )}
-          {canEdit && products ? <AddLine products={products} taken={planned} qtyRequired={isShipment} onAdd={(pid, qty) => edit((ls) => [...ls, { product_id: pid, qty }])} /> : null}
+          {canEdit && products ? <AddLine products={products} taken={planned} qtyRequired={qtyRequired} onAdd={(pid, qty) => edit((ls) => [...ls, { product_id: pid, qty }])} /> : null}
           {canEdit ? (
             <div className="row">
               <Button type="submit" variant="primary" disabled={busy || (!dirty && !!doc) || badQty}>
@@ -340,7 +390,7 @@ function DocumentEditor() {
         <PickListPanel doc={doc} lines={pickList} shortages={shortages} products={productById} warehouseCode={warehouse.code} />
       ) : null}
 
-      {!isShipment && products && lines.length ? (
+      {type === 'receipt' && products && lines.length ? (
         <DocumentLabels
           key={doc?.id ?? 'new'}
           lines={lines}

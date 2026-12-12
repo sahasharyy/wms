@@ -4,7 +4,7 @@ import type { MovementDraft } from './outbox';
 import { putawayHints, type PlacedBin, type PutawayHints, type RackPlace } from './putaway';
 import { pickAlternatives, pickLines, pickRouteKey, type PickLine } from './picking';
 import { ScanSession, type ScanLookup, type ScanOutcome } from './scan';
-import type { BinRow, DocumentLineRow, DocumentRow, PackUnitRow, ProductRow, ReservationRow, UUID, ZoneType } from './types';
+import type { BinRow, DocumentLineRow, DocumentRow, DocumentTotalRow, PackUnitRow, ProductRow, ReservationRow, UUID, ZoneType } from './types';
 import { formatQty } from './units';
 import { scanErrors } from './i18n/uk';
 
@@ -26,6 +26,7 @@ export interface FlowLookup extends ScanLookup {
   racksOf(warehouseId: UUID): ReadonlyMap<UUID, RackPlace>;
   zoneType(zoneId: UUID): ZoneType | undefined;
   reservations(): ReservationRow[];
+  documentTotals(documentId: UUID): DocumentTotalRow[];
 }
 
 export interface FlowPorts {
@@ -87,10 +88,21 @@ export const flowText = {
   pickProductNotInOrder: 'Цього товару немає в замовленні',
   pickProductNotInBin: (bin: string) => `За листом відбору цей товар беруть не з ${bin}`,
   pickBinWrongZone: 'Відбирають із зони зберігання',
+  transferWrongZone: 'Відправляють із зони зберігання або відвантаження свого складу',
+  noTransitBin: 'На складі немає комірки «В дорозі» — зверніться до завідувача',
+  overTransitTitle: 'Прийняти більше, ніж у дорозі?',
 };
 
 /** Режим, у якому працює документ цього типу. */
-const MODE_OF_DOCUMENT: Partial<Record<DocumentRow['type'], FlowMode>> = { receipt: 'receive', shipment: 'pick' };
+const MODE_OF_DOCUMENT: Partial<Record<DocumentRow['type'], FlowMode>> = { receipt: 'receive', shipment: 'pick', inter_transfer: 'pick' };
+
+/** Документ підходить режиму: міжскладське переміщення — відбір у відправника, приймання в отримувача. */
+export function documentFitsMode(doc: DocumentRow, mode: FlowMode, warehouseId: UUID): boolean {
+  if (doc.type === 'inter_transfer') {
+    return (mode === 'pick' && doc.warehouse_id === warehouseId) || (mode === 'receive' && doc.counterpart_warehouse_id === warehouseId);
+  }
+  return MODE_OF_DOCUMENT[doc.type] === mode;
+}
 
 const EMPTY: Omit<FlowState, 'mode' | 'document' | 'target'> = { bin: null, card: null, wholeBin: false, info: null, busy: false };
 
@@ -175,7 +187,8 @@ export class ScanFlow {
     // Документ памʼятається за режимом: розміщення між прийманнями не губить обране приймання.
     if (s.document) this.documentByMode.set(s.mode, s.document);
     const doc = this.documentByMode.get(mode) ?? null;
-    this.set({ mode, ...EMPTY, document: doc && MODE_OF_DOCUMENT[doc.type] === mode ? doc : null, target: null });
+    const fits = doc && documentFitsMode(doc, mode, this.warehouseId) ? doc : null;
+    this.set({ mode, ...EMPTY, document: fits, target: this.targetFor(fits, mode) });
   }
 
   /**
@@ -190,13 +203,37 @@ export class ScanFlow {
       if (!ok) return;
     }
     if (!doc) this.documentByMode.delete(s.mode);
-    this.set({ document: doc, card: null });
+    this.set({ document: doc, card: null, target: this.targetFor(doc, s.mode) ?? (doc?.type === 'shipment' && s.target && this.lookup.zoneTypeOfBin(s.target.id) === 'shipping' ? s.target : null) });
+  }
+
+  /** Відправка між складами: ціль — комірка «В дорозі» складу-отримувача, сканувати її не треба. */
+  private targetFor(doc: DocumentRow | null, mode: FlowMode): BinRow | null {
+    if (!doc || mode !== 'pick' || doc.type !== 'inter_transfer' || !doc.counterpart_warehouse_id) return null;
+    return this.transitBinOf(doc.counterpart_warehouse_id);
+  }
+
+  private transitBinOf(warehouseId: UUID): BinRow | null {
+    return this.lookup.binsOf(warehouseId).find((b) => b.is_active && this.lookup.zoneType(b.zone_id) === 'transit') ?? null;
+  }
+
+  /** Відправка між складами: скільки ще відправити кожного товару (план − відправлено − своя черга). */
+  transferRemaining(): Array<{ product_id: UUID; product: ProductRow | undefined; qty: number }> {
+    const doc = this._state.document;
+    if (!doc || doc.type !== 'inter_transfer') return [];
+    const left = new Map<UUID, number>();
+    for (const l of this.lookup.documentLines(doc.id)) left.set(l.product_id, (left.get(l.product_id) ?? 0) + (l.qty_expected ?? 0));
+    for (const t of this.lookup.documentTotals(doc.id)) if (left.has(t.product_id)) left.set(t.product_id, left.get(t.product_id)! - t.qty_done);
+    for (const m of this.ports.unsynced?.() ?? []) {
+      if (m.document_id !== doc.id || !m.to_bin_id || this.lookup.zoneTypeOfBin(m.to_bin_id) !== 'transit') continue;
+      if (left.has(m.product_id)) left.set(m.product_id, left.get(m.product_id)! - m.qty_base);
+    }
+    return [...left].filter(([, q]) => q > 0).map(([product_id, qty]) => ({ product_id, product: this.lookup.product(product_id), qty }));
   }
 
   /** Відбір: незібрані рядки листа в порядку маршруту. */
   pickList(): Array<PickLine & { bin: BinRow | undefined; product: ProductRow | undefined }> {
     const doc = this._state.document;
-    if (this._state.mode !== 'pick' || !doc) return [];
+    if (this._state.mode !== 'pick' || !doc || doc.type !== 'shipment') return [];
     return pickLines(doc.id, this.lookup.reservations(), this.ports.unsynced?.() ?? [], this.routeOf).map((l) => ({
       ...l,
       bin: this.lookup.bin(l.bin_id),
@@ -223,7 +260,7 @@ export class ScanFlow {
   async acceptPick(): Promise<void> {
     const s = this._state;
     if (s.busy || s.mode !== 'pick' || !s.card || !s.bin) return;
-    if (!s.target) return this.ports.signal(false, flowText.pickNoTarget);
+    if (!s.target) return this.ports.signal(false, s.document?.type === 'inter_transfer' ? flowText.noTransitBin : flowText.pickNoTarget);
     await this.guard(async () => {
       if (await this.commitPick(s.target!)) this.set({ card: null });
     });
@@ -301,12 +338,30 @@ export class ScanFlow {
     }
   }
 
-  private commitReceive(): Promise<boolean> {
-    const { card, bin } = this._state;
-    if (!card || !bin) return Promise.resolve(true);
+  private async commitReceive(): Promise<boolean> {
+    const { card, bin, document } = this._state;
+    if (!card || !bin) return true;
     const { product, qty } = card;
+    // Приймання переміщення між складами — із власної комірки «В дорозі», а не ззовні.
+    let from: BinRow | null = null;
+    if (document?.type === 'inter_transfer') {
+      from = this.transitBinOf(this.warehouseId);
+      if (!from) {
+        this.ports.signal(false, flowText.noTransitBin);
+        return false;
+      }
+      const inTransit = this.bookQty(product.id, from.id);
+      if (qty > inTransit) {
+        const yes = await this.ports.confirm(
+          flowText.overTransitTitle,
+          `${product.name}: у дорозі за обліком ${this.qtyText(product, Math.max(inTransit, 0))}, приймаєте ${this.qtyText(product, qty)}. Сервер зафіксує розбіжність для завідувача.`,
+          flowText.overBookOk,
+        );
+        if (!yes) return false;
+      }
+    }
     return this.commit(
-      [{ product_id: product.id, from_bin_id: null, to_bin_id: bin.id, qty_base: qty, ...(this._state.document ? { document_id: this._state.document.id } : {}) }],
+      [{ product_id: product.id, from_bin_id: from?.id ?? null, to_bin_id: bin.id, qty_base: qty, ...(document ? { document_id: document.id } : {}) }],
       `Прийнято: ${product.name}, ${this.qtyText(product, qty)} → ${bin.code}`,
     );
   }
@@ -371,6 +426,7 @@ export class ScanFlow {
       this.session.activeBin = prevBin;
       return signal(false, flowText.pickNoDocument);
     }
+    if (doc.type === 'inter_transfer') return this.processDispatch(out, prevBin, doc);
     if (out.type === 'bin') {
       const zone = this.lookup.zoneTypeOfBin(out.bin.id);
       if (zone === 'shipping') {
@@ -403,6 +459,28 @@ export class ScanFlow {
     this.set({ bin: out.bin, card: { product: out.product, qty: remaining > 0 ? Math.max(remaining, out.qty_base) : out.qty_base } });
     if (remaining > 0) signal(true, out.product.name);
     else signal(false, flowText.pickProductNotInBin(out.bin.code));
+  }
+
+  private async processDispatch(out: Extract<ScanOutcome, { type: 'bin' | 'item' }>, prevBin: BinRow | null, doc: DocumentRow): Promise<void> {
+    const s = this._state;
+    const signal = this.ports.signal;
+    if (out.type === 'bin') {
+      const zone = this.lookup.zoneTypeOfBin(out.bin.id);
+      if (zone !== 'storage' && zone !== 'shipping') {
+        this.session.activeBin = prevBin;
+        return signal(false, flowText.transferWrongZone);
+      }
+      this.set({ bin: out.bin, card: null });
+      return signal(true, `Комірка ${out.bin.code}`);
+    }
+    if (!this.lookup.documentLines(doc.id).some((l) => l.product_id === out.product.id)) return signal(false, flowText.pickProductNotInOrder);
+    if (s.card && s.card.product.id === out.product.id) {
+      this.set({ card: { ...s.card, qty: s.card.qty + out.qty_base } });
+      return signal(true, `+${this.qtyText(out.product, out.qty_base)}`);
+    }
+    const remaining = this.transferRemaining().find((r) => r.product_id === out.product.id)?.qty ?? 0;
+    this.set({ bin: out.bin, card: { product: out.product, qty: Math.max(remaining, out.qty_base) } });
+    signal(true, out.product.name);
   }
 
   private infoForBin(bin: BinRow): InfoResult {
