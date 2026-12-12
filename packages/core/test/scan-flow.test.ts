@@ -50,6 +50,8 @@ function replica(): MemoryReplica {
     { table: 'products', seq: 0, row: { id: 'nut', sku: 'NUT', name: 'Гайка', base_unit: 'шт', label: L.nut, is_active: true } },
     { table: 'products', seq: 0, row: { id: 'dead', sku: 'OLD', name: 'Старий', base_unit: 'шт', label: L.dead, is_active: false } },
     { table: 'pack_units', seq: 0, row: { id: 'box', product_id: 'bolt', name: 'Коробка', factor: 100, label: L.boltBox, is_active: true } },
+    { table: 'documents', seq: 0, row: { id: 'doc1', type: 'receipt', warehouse_id: WH, counterpart_warehouse_id: null, status: 'open', number: 'ПР-K1-26-00001', note: '', external_ref: null, created_at: '2026-12-11T00:00:00Z' } },
+    { table: 'document_lines', seq: 0, row: { id: 'dl1', document_id: 'doc1', line_no: 1, product_id: 'bolt', bin_id: null, qty_expected: 10 } },
     { table: 'pack_units', seq: 0, row: { id: 'old-box', product_id: 'bolt', name: 'Коробка', factor: 50, label: L.stale, is_active: false } },
   ];
   void r.applyChanges(changes, 1, '2026-12-11T00:00:00Z');
@@ -183,6 +185,48 @@ describe('receive', () => {
     expect(h.flow.state.card?.qty).toBe(12);
     h.flow.setQty(Number.NaN);
     expect(h.flow.state.card?.qty).toBe(12);
+  });
+});
+
+describe('receive by document', () => {
+  const doc = () => ({ id: 'doc1', number: 'ПР-K1-26-00001' }) as never;
+
+  test('movements carry the document id; without a document they carry none', async () => {
+    await h.flow.setDocument(doc());
+    await h.flow.scan(qr.bin('rcv'));
+    await h.flow.scan(qr.product('bolt'));
+    await h.flow.acceptReceive();
+    expect(h.recorded[0]).toEqual([{ product_id: 'bolt', from_bin_id: null, to_bin_id: 'rcv', qty_base: 1, document_id: 'doc1' }]);
+    await h.flow.setDocument(null);
+    await h.flow.scan(qr.product('bolt'));
+    await h.flow.acceptReceive();
+    expect(h.recorded[1]![0]).not.toHaveProperty('document_id');
+  });
+
+  test('a product outside the document asks first; refusal leaves no card', async () => {
+    await h.flow.setDocument(doc());
+    await h.flow.scan(qr.bin('rcv'));
+    h.answers.push(false);
+    await h.flow.scan(qr.product('nut'));
+    expect(h.confirms).toEqual([flowText.unplannedTitle]);
+    expect(h.flow.state.card).toBeNull();
+    expect(last()).toEqual({ ok: false, text: flowText.unplannedSkipped });
+    h.answers.push(true);
+    await h.flow.scan(qr.product('nut'));
+    expect(h.flow.state.card).toMatchObject({ product: { id: 'nut' } });
+    // Повторний скан того самого товару вже не питає.
+    await h.flow.scan(qr.product('nut'));
+    expect(h.confirms).toHaveLength(2);
+    expect(h.flow.state.card?.qty).toBe(2);
+  });
+
+  test('switching the document first records the open card into the previous one', async () => {
+    await h.flow.setDocument(doc());
+    await h.flow.scan(qr.bin('rcv'));
+    await h.flow.scan(qr.product('bolt'));
+    await h.flow.setDocument(null);
+    expect(h.recorded).toEqual([[{ product_id: 'bolt', from_bin_id: null, to_bin_id: 'rcv', qty_base: 1, document_id: 'doc1' }]]);
+    expect(h.flow.state).toMatchObject({ document: null, card: null, bin: { id: 'rcv' } });
   });
 });
 

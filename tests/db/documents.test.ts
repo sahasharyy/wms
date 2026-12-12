@@ -177,3 +177,59 @@ describe('documents', () => {
     ]);
   });
 });
+
+describe('синхронізація документів на телефон', () => {
+  test('прибрана позиція приходить у pull_changes як видалення, у порядку курсора', async () => {
+    const { db, k1, manager, keeper } = await setup();
+    const [p1, p2] = k1.products as [string, string];
+    const doc = await save(db, manager, { warehouse_id: k1.warehouseId, lines: [{ product_id: p1, qty_expected: 5 }, { product_id: p2, qty_expected: 3 }] });
+    const pull = (since: number) => rpc<{ changes: Array<{ table: string; seq: number; row: any }>; cursor: number }>(db, keeper, 'pull_changes', { p_warehouse_id: k1.warehouseId, p_since: since });
+    const first = await pull(0);
+    const line1 = first.changes.find((c) => c.table === 'document_lines' && c.row.product_id === p1)!.row.id;
+    expect(first.changes.filter((c) => c.table === 'document_lines')).toHaveLength(2);
+
+    await save(db, manager, { id: doc.id, lines: [{ product_id: p2, qty_expected: 3 }] });
+    const next = await pull(first.cursor);
+    // p2 стала першою позицією (line_no 2 → 1), тому надіслана знову; p1 — надгробком.
+    expect(next.changes.map((c) => c.table).sort()).toEqual(['deleted', 'document_lines', 'documents']);
+    expect(next.changes.find((c) => c.table === 'deleted')!.row).toEqual({ table: 'document_lines', id: line1 });
+    expect(next.changes.find((c) => c.table === 'document_lines')!.row).toMatchObject({ product_id: p2, line_no: 1 });
+    // Збереження без змін позицій не надсилає їх повторно.
+    await save(db, manager, { id: doc.id, lines: [{ product_id: p2, qty_expected: 3 }] });
+    expect((await pull(next.cursor)).changes.map((c) => c.table)).toEqual(['documents']);
+
+    // Чужий склад видалень не бачить.
+    const k3 = await createWarehouse(db, 'K3', k1.products);
+    const other = await createUser(db, { name: 'Комірник K3', warehouses: [[k3.warehouseId, 'storekeeper']] });
+    const foreign = await rpc<{ changes: Array<{ table: string }> }>(db, other, 'pull_changes', { p_warehouse_id: k3.warehouseId, p_since: first.cursor });
+    expect(foreign.changes.some((c) => c.table === 'deleted')).toBe(false);
+  });
+});
+
+describe('document_totals', () => {
+  test('кожен рух за документом оновлює виконання, і воно йде телефонам у pull_changes', async () => {
+    const { db, k1, manager, keeper } = await setup();
+    const [p1] = k1.products as [string];
+    const doc = await save(db, manager, { warehouse_id: k1.warehouseId, lines: [{ product_id: p1, qty_expected: 10 }] });
+    const phone = crypto.randomUUID();
+    let seq = 0;
+    const mv = (qty: number, extra: Record<string, unknown> = {}) => ({
+      id: uuidv7(), product_id: p1, from_bin_id: null, to_bin_id: k1.receivingBin, qty_base: qty, document_id: doc.id, reason: null,
+      reverses_movement_id: null, user_id: keeper, device_seq: ++seq, created_at_device: new Date().toISOString(), ...extra,
+    });
+    const push = (movements: unknown[]) =>
+      rpc<PushResponse>(db, keeper, 'push_batch', { p_batch: { device_id: phone, device_name: 't', device_clock: new Date().toISOString(), bin_counts: [], movements } });
+    await push([mv(4), mv(3)]);
+    const total = async () => (await db.query<{ qty_done: number }>('select qty_done from document_totals where document_id = $1', [doc.id])).rows[0]?.qty_done;
+    expect(await total()).toBe(7);
+    // Розміщення з RCV на полицю за тим самим документом приймання — не приймання: виконання не змінюється
+    // і нового рядка для телефонів не з'являється.
+    const seqBefore = (await db.query<{ s: string }>('select sync_seq::text as s from document_totals where document_id = $1', [doc.id])).rows[0]!.s;
+    const put = await push([mv(5, { id: uuidv7(), from_bin_id: k1.receivingBin, to_bin_id: k1.bins[0] })]);
+    expect(put.results[0]).toMatchObject({ status: 'accepted' });
+    expect(await total()).toBe(7);
+    expect((await db.query<{ s: string }>('select sync_seq::text as s from document_totals where document_id = $1', [doc.id])).rows[0]!.s).toBe(seqBefore);
+    const pulled = await rpc<{ changes: Array<{ table: string; row: any }> }>(db, keeper, 'pull_changes', { p_warehouse_id: k1.warehouseId, p_since: 0 });
+    expect(pulled.changes.filter((c) => c.table === 'document_totals').map((c) => c.row.qty_done)).toEqual([7]);
+  });
+});

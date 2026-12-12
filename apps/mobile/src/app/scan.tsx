@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Redirect, router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ScanFlow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
+import { ScanFlow, liveDocumentProgress, type DocumentRow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
 import type { SqliteReplica } from '@wms/local-db';
 import { Scanner } from '../components/Scanner';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
@@ -114,6 +114,8 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
           </Text>
         )}
 
+        {mode === 'receive' && <ReceiptDocument replica={replica} warehouseId={warehouseId} selected={step.document} busy={step.busy} onSelect={(d) => void flow.setDocument(d)} />}
+
         {mode === 'receive' && (
           <Card>
             <Text style={s.label}>Комірка приймання</Text>
@@ -206,6 +208,83 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
         <BigButton style={s.footerBtn} title={`Склад ${warehouseCode}`} variant="secondary" onPress={() => router.push('/warehouse')} />
       </View>
     </SafeAreaView>
+  );
+}
+
+/** Вибір документа приймання і прогрес за ним: підсумки сервера плюс власна черга телефона. */
+function ReceiptDocument({
+  replica,
+  warehouseId,
+  selected,
+  busy,
+  onSelect,
+}: {
+  replica: SqliteReplica;
+  warehouseId: UUID;
+  selected: DocumentRow | null;
+  busy: boolean;
+  onSelect: (d: DocumentRow | null) => void;
+}) {
+  const { entries, replicaVersion } = useApp();
+  const [picking, setPicking] = useState(false);
+  const docs = useMemo(() => {
+    void replicaVersion;
+    return replica.openDocuments(warehouseId, 'receipt');
+  }, [replica, warehouseId, replicaVersion]);
+  const progress = useMemo(() => {
+    void replicaVersion;
+    if (!selected) return [];
+    return liveDocumentProgress(
+      selected,
+      replica.documentLines(selected.id),
+      replica.documentTotals(selected.id),
+      replica.currentCursor,
+      entries,
+      (id) => replica.zoneTypeOfBin(id),
+    );
+  }, [replica, selected, entries, replicaVersion]);
+  const stillOpen = !selected || docs.some((d) => d.id === selected.id);
+
+  const choose = (d: DocumentRow | null) => {
+    setPicking(false);
+    onSelect(d);
+  };
+
+  return (
+    <Card>
+      <Text style={s.label}>Документ</Text>
+      <Pressable accessibilityRole="button" disabled={busy} onPress={() => setPicking((v) => !v)}>
+        <Text style={s.big}>{selected ? selected.number : 'Без документа'}</Text>
+        <Text style={s.muted}>{picking ? 'Оберіть документ' : `Змінити · відкритих: ${docs.length}`}</Text>
+      </Pressable>
+      {picking && (
+        <View style={s.docList}>
+          <Pressable accessibilityRole="button" style={[s.docItem, !selected && s.docItemActive]} onPress={() => choose(null)}>
+            <Text style={s.line}>Без документа</Text>
+          </Pressable>
+          {docs.map((d) => (
+            <Pressable key={d.id} accessibilityRole="button" style={[s.docItem, selected?.id === d.id && s.docItemActive]} onPress={() => choose(d)}>
+              <Text style={s.strong}>{d.number}</Text>
+              {(d.external_ref || d.note) && <Text style={s.muted}>{[d.external_ref, d.note].filter(Boolean).join(' · ')}</Text>}
+            </Pressable>
+          ))}
+        </View>
+      )}
+      {selected && !stillOpen && <Text style={s.warn}>Документ уже закрито або скасовано. Нові операції потраплять до завідувача на перевірку.</Text>}
+      {selected && !picking &&
+        progress.map((p) => {
+          const product = replica.product(p.product_id);
+          const color = p.status === 'complete' ? colors.ok : p.status === 'over' || p.status === 'unplanned' ? colors.warn : colors.text;
+          const unit = product?.base_unit || 'шт';
+          const qty = p.expected === null ? `${p.done} ${unit}` : `${p.done} / ${p.expected} ${unit}`;
+          return (
+            <Text key={p.product_id} style={[s.line, { color }]}>
+              {product ? product.name : p.product_id.slice(0, 8)} — {qty}
+              {p.status === 'unplanned' ? ' · поза документом' : p.status === 'over' ? ' · понад план' : ''}
+            </Text>
+          );
+        })}
+    </Card>
   );
 }
 
@@ -311,6 +390,9 @@ const s = StyleSheet.create({
     fontSize: 24,
     fontWeight: '700',
   },
+  docList: { gap: 6 },
+  docItem: { padding: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
+  docItemActive: { borderColor: colors.primary, borderWidth: 2 },
   footer: { flexDirection: 'row', gap: 8, padding: 12, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.card },
   footerBtn: { flex: 1 },
 });

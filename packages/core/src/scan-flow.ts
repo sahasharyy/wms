@@ -2,7 +2,7 @@ import { balanceKey, binContents, productLocations, type BalanceKey } from './ba
 import { encodeQr, parseQr } from './labels';
 import type { MovementDraft } from './outbox';
 import { ScanSession, type ScanLookup } from './scan';
-import type { BinRow, PackUnitRow, ProductRow, UUID, ZoneType } from './types';
+import type { BinRow, DocumentLineRow, DocumentRow, PackUnitRow, ProductRow, UUID, ZoneType } from './types';
 import { formatQty } from './units';
 import { scanErrors } from './i18n/uk';
 
@@ -19,6 +19,7 @@ export interface FlowLookup extends ScanLookup {
   zoneTypeOfBin(binId: UUID): ZoneType | undefined;
   packsOf(productId: UUID): PackUnitRow[];
   findByText(text: string, warehouseId: UUID): { bin?: BinRow; product?: ProductRow };
+  documentLines(documentId: UUID): DocumentLineRow[];
 }
 
 export interface FlowPorts {
@@ -51,6 +52,8 @@ export interface FlowState {
   info: InfoResult | null;
   /** Іде запис або діалог: нові скани ігноруються. */
   busy: boolean;
+  /** Приймання за документом: рухи записуються з його id. null — приймання без документа. */
+  document: DocumentRow | null;
 }
 
 export const flowText = {
@@ -64,13 +67,17 @@ export const flowText = {
   overBookTitle: 'Фактично взято більше, ніж за обліком?',
   overBookOk: 'Так, записати',
   recordFailed: (reason: string) => `Не вдалося записати: ${reason}`,
+  unplannedTitle: 'Товару немає в документі',
+  unplannedMessage: (product: string, doc: string) => `${product} не очікується за документом ${doc}. Прийняти все одно? Завідувач побачить це як позицію поза документом.`,
+  unplannedOk: 'Прийняти',
+  unplannedSkipped: 'Не прийнято: товару немає в документі',
 };
 
-const EMPTY: Omit<FlowState, 'mode'> = { bin: null, card: null, wholeBin: false, info: null, busy: false };
+const EMPTY: Omit<FlowState, 'mode' | 'document'> = { bin: null, card: null, wholeBin: false, info: null, busy: false };
 
 export class ScanFlow {
   private readonly session: ScanSession;
-  private _state: FlowState = { mode: 'receive', ...EMPTY };
+  private _state: FlowState = { mode: 'receive', document: null, ...EMPTY };
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -120,6 +127,17 @@ export class ScanFlow {
     }
     this.session.reset();
     this.set({ mode, ...EMPTY });
+  }
+
+  /** Приймання: обрати документ (або null — без документа). Відкрита картка спершу записується в попередній. */
+  async setDocument(doc: DocumentRow | null): Promise<void> {
+    const s = this._state;
+    if (s.busy || s.document?.id === (doc?.id ?? null)) return;
+    if (s.card) {
+      const ok = await this.guard(() => this.commitReceive());
+      if (!ok) return;
+    }
+    this.set({ document: doc, card: null });
   }
 
   /** Скан камерою або розпізнаний вміст QR. */
@@ -199,7 +217,7 @@ export class ScanFlow {
     if (!card || !bin) return Promise.resolve(true);
     const { product, qty } = card;
     return this.commit(
-      [{ product_id: product.id, from_bin_id: null, to_bin_id: bin.id, qty_base: qty }],
+      [{ product_id: product.id, from_bin_id: null, to_bin_id: bin.id, qty_base: qty, ...(this._state.document ? { document_id: this._state.document.id } : {}) }],
       `Прийнято: ${product.name}, ${this.qtyText(product, qty)} → ${bin.code}`,
     );
   }
@@ -319,6 +337,13 @@ export class ScanFlow {
       }
       // Інший товар: попередня картка спершу записується.
       if (s.card && !(await this.commitReceive())) return;
+      if (s.document && !this.lookup.documentLines(s.document.id).some((l) => l.product_id === out.product.id)) {
+        const yes = await this.ports.confirm(flowText.unplannedTitle, flowText.unplannedMessage(out.product.name, s.document.number), flowText.unplannedOk);
+        if (!yes) {
+          this.set({ card: null });
+          return signal(false, flowText.unplannedSkipped);
+        }
+      }
       this.set({ bin: out.bin, card: { product: out.product, qty: out.qty_base } });
       if (!s.card) signal(true, out.product.name);
       return;

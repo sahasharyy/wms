@@ -86,6 +86,14 @@ const web = createServer((req, res) => {
 await new Promise<void>((r) => web.listen(WEB_PORT, '127.0.0.1', r));
 const fake = await startFakeSupabase(SUPABASE_PORT);
 const kom1 = fake.users.kom1!;
+// Відкритий документ приймання: телефон отримує його з першою синхронізацією.
+await fake.db.exec(`
+  with d as (
+    insert into documents (type, warehouse_id, status, external_ref)
+    select 'receipt', id, 'open', 'Накладна 77' from warehouses where code = 'K1' returning id
+  )
+  insert into document_lines (document_id, line_no, product_id, qty_expected)
+  select d.id, 1, p.id, 200 from d, products p where p.sku = 'BLT-M8x40'`);
 
 // ───────────── браузер ─────────────
 
@@ -217,6 +225,32 @@ try {
     await text('A-01-1-2 — 85 шт').waitFor();
   });
 
+  await step('приймання за документом: прогрес і id документа на сервері', async () => {
+    await page.getByRole('tab', { name: 'Приймання' }).click();
+    await text('Без документа').click();
+    await text('Накладна 77').click();
+    await text('ПР-K1-26-00001').waitFor();
+    await manual('RCV');
+    await text('Болт М8×40 DIN 933 — 0 / 200 шт').waitFor();
+    await manual('BLT-M8x40');
+    await page.getByLabel('Кількість').fill('150');
+    await page.getByLabel('Кількість').press('Enter');
+    await text('Прийняти 150 шт').click();
+    // Спершу з черги телефона, потім — із підсумків сервера після синхронізації.
+    await text('Болт М8×40 DIN 933 — 150 / 200 шт').waitFor();
+    await waitFor(
+      'рух із документом',
+      async () => (await fake.db.query<{ n: number }>('select count(*)::int as n from movements where document_id is not null')).rows[0]!.n,
+      (n) => n === 1,
+    );
+    const t = await fake.db.query<{ qty: number }>('select qty_done as qty from document_totals');
+    if (JSON.stringify(t.rows) !== JSON.stringify([{ qty: 150 }])) throw new Error(JSON.stringify(t.rows));
+    // Повернення до приймання без документа.
+    await text('ПР-K1-26-00001').click();
+    await page.getByRole('button', { name: 'Без документа' }).filter({ visible: true }).first().click();
+    await text('Змінити · відкритих: 1').waitFor();
+  });
+
   await step('залишки сервера збігаються з журналом', async () => {
     const r = await fake.db.query<{ n: number }>('select count(*)::int as n from stock_balance_mismatches()');
     if (r.rows[0]!.n !== 0) throw new Error('stock_balance_mismatches');
@@ -227,6 +261,7 @@ try {
     const want = JSON.stringify([
       { code: 'A-01-1-1', qty: 120 },
       { code: 'A-01-1-2', qty: 85 },
+      { code: 'RCV', qty: 150 },
     ]);
     if (got !== want) throw new Error(got);
   });

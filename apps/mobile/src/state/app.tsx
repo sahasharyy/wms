@@ -52,6 +52,8 @@ interface Ctx {
   device: { id: UUID; seq: number } | null;
   /** Знімок із сервера + черга. */
   balances: Map<BalanceKey, number>;
+  /** Зростає після кожного застосування змін із сервера: залежність для обчислень над реплікою. */
+  replicaVersion: number;
   login(email: string, password: string): Promise<void>;
   logout(force?: boolean): Promise<void>;
   listWarehouses(): Promise<LocalWarehouse[]>;
@@ -314,6 +316,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     entries,
     device: core ? { id: core.deviceId, seq: deviceSeq } : null,
     balances,
+    replicaVersion,
     login,
     logout,
     listWarehouses,

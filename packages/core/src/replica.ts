@@ -1,5 +1,5 @@
 import { balanceKey, type BalanceKey } from './balances';
-import type { BinRow, Change, PackUnitRow, ProductRow, SyncTable, UUID, ZoneType } from './types';
+import type { BinRow, Change, DocumentLineRow, DocumentRow, DocumentTotalRow, DocumentType, PackUnitRow, ProductRow, ReservationRow, SyncTable, UUID, ZoneType } from './types';
 
 /**
  * Локальна копія даних складу на телефоні. На пристрої — SQLite;
@@ -11,7 +11,11 @@ export interface Replica {
 }
 
 export const replicaRowKey = (table: SyncTable, row: Record<string, any>): string =>
-  table === 'stock_balances' ? balanceKey(row.product_id, row.bin_id) : row.id;
+  table === 'stock_balances'
+    ? balanceKey(row.product_id, row.bin_id)
+    : table === 'document_totals'
+      ? `${row.document_id}|${row.product_id}`
+      : row.id;
 
 const LABELLED: ReadonlySet<SyncTable> = new Set(['bins', 'racks', 'products', 'pack_units']);
 
@@ -35,7 +39,10 @@ export class MemoryReplica implements Replica {
   }
 
   async applyChanges(changes: Change[], cursor: number, serverTime: string): Promise<void> {
-    for (const c of changes) this.put(c.table, c.row);
+    for (const c of changes) {
+      if (c.table === 'deleted') this.remove(c.row.table as SyncTable, c.row.id as string);
+      else this.put(c.table, c.row);
+    }
     this._cursor = Math.max(this._cursor, cursor);
     this.lastSyncAt = serverTime;
   }
@@ -48,6 +55,14 @@ export class MemoryReplica implements Replica {
     if (prev && LABELLED.has(table)) this.byLabel.delete(`${table}:${prev.label}`);
     t.set(key, row);
     if (LABELLED.has(table) && row.label) this.byLabel.set(`${table}:${row.label}`, row);
+  }
+
+  protected remove(table: SyncTable, key: string): void {
+    const t = this.tables.get(table);
+    const prev = t?.get(key);
+    if (!t || !prev) return;
+    if (LABELLED.has(table)) this.byLabel.delete(`${table}:${prev.label}`);
+    t.delete(key);
   }
 
   protected clearMemory(): void {
@@ -95,6 +110,26 @@ export class MemoryReplica implements Replica {
   }
   packsOf(productId: UUID): PackUnitRow[] {
     return this.rows<PackUnitRow>('pack_units').filter((p) => p.product_id === productId && p.is_active);
+  }
+  /** Відкриті (видані в роботу) документи складу заданого типу, новіші вгорі. Чернетки телефон не показує. */
+  openDocuments(warehouseId: UUID, type: DocumentType): DocumentRow[] {
+    return this.rows<DocumentRow>('documents')
+      .filter((d) => d.type === type && d.status === 'open' && (d.warehouse_id === warehouseId || d.counterpart_warehouse_id === warehouseId))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+  document(id: UUID): DocumentRow | undefined {
+    return this.get<DocumentRow>('documents', id);
+  }
+  documentLines(documentId: UUID): DocumentLineRow[] {
+    return this.rows<DocumentLineRow>('document_lines')
+      .filter((l) => l.document_id === documentId)
+      .sort((a, b) => a.line_no - b.line_no);
+  }
+  documentTotals(documentId: UUID): DocumentTotalRow[] {
+    return this.rows<DocumentTotalRow>('document_totals').filter((t) => t.document_id === documentId);
+  }
+  reservationsOf(documentId: UUID): ReservationRow[] {
+    return this.rows<ReservationRow>('reservations').filter((r) => r.document_id === documentId);
   }
   /** Ручне введення: людиночитний код комірки або SKU з етикетки. */
   findByText(text: string, warehouseId: UUID): { bin?: BinRow; product?: ProductRow } {

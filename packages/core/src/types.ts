@@ -56,7 +56,11 @@ export type SyncTable =
   | 'pack_units'
   | 'stock_balances'
   | 'documents'
-  | 'document_lines';
+  | 'document_lines'
+  | 'reservations'
+  | 'document_totals'
+  /** Рядок видалено на сервері: row = { table, id }. */
+  | 'deleted';
 
 export interface Change {
   table: SyncTable;
@@ -69,6 +73,42 @@ export interface PullResponse {
   cursor: number;
   has_more: boolean;
   server_time: string;
+}
+
+export interface DocumentRow {
+  id: UUID;
+  type: DocumentType;
+  warehouse_id: UUID;
+  counterpart_warehouse_id: UUID | null;
+  status: DocumentStatus;
+  number: string;
+  note: string;
+  external_ref: string | null;
+  created_at: string;
+}
+
+export interface DocumentLineRow {
+  id: UUID;
+  document_id: UUID;
+  line_no: number;
+  product_id: UUID;
+  bin_id: UUID | null;
+  qty_expected: number | null;
+}
+
+/** Виконання документа за журналом на сервері (як view document_progress). */
+export interface DocumentTotalRow {
+  document_id: UUID;
+  product_id: UUID;
+  qty_done: number;
+}
+
+export interface ReservationRow {
+  id: UUID;
+  document_id: UUID;
+  product_id: UUID;
+  bin_id: UUID;
+  qty: number;
 }
 
 export interface BinRow {

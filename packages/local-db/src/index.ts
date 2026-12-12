@@ -172,6 +172,10 @@ export class SqliteReplica extends MemoryReplica {
   override async applyChanges(changes: Change[], cursor: number, serverTime: string): Promise<void> {
     await this.db.transaction(async (tx) => {
       for (const c of changes) {
+        if (c.table === 'deleted') {
+          await tx.run('delete from replica where tbl = ? and key = ?', [c.row.table, c.row.id]);
+          continue;
+        }
         await tx.run(
           'insert into replica (tbl, key, row) values (?, ?, ?) on conflict (tbl, key) do update set row = excluded.row',
           [c.table, replicaRowKey(c.table, c.row), JSON.stringify(c.row)],
