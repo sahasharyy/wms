@@ -64,7 +64,7 @@ export default function HistoryPage() {
         </Field>
       </div>
       <p className="muted">
-        Останні {HISTORY_DAYS} днів за часом на пристрої. Вивантажений товар зникає із залишків, а тут лишається видно, коли, звідки й ким він виданий. Повний журнал без обмеження строку — у «Звітах».
+        Останні {HISTORY_DAYS} днів за часом на пристрої. Вивантажений товар зникає із залишків, а тут лишається видно, коли, звідки й ким він виданий; повернення з телефона показані серед надходжень. Повний журнал без обмеження строку — у «Звітах».
       </p>
       {error ? <Notice kind="error">{error}</Notice> : null}
       {flows?.truncated ? <Notice kind="warning">Показано перші {fmt.format(JOURNAL_LIMIT)} рухів.</Notice> : null}
@@ -73,7 +73,7 @@ export default function HistoryPage() {
       ) : (
         <>
           <h2>Надходження ({arrivals.length})</h2>
-          <FlowTable rows={arrivals} products={products} people={people} place={(r) => bin(r.to_bin_id)} placeTitle="Куди" origin={(r) => other(r.from_warehouse_id, 'ззовні')} originTitle="Звідки" />
+          <FlowTable rows={arrivals} products={products} people={people} place={(r) => bin(r.to_bin_id)} placeTitle="Куди" origin={(r) => other(r.from_warehouse_id, r.reason === 'unit_returned' ? 'повернення' : 'ззовні')} originTitle="Звідки" />
           <h2>Вивантаження ({departures.length})</h2>
           <FlowTable rows={departures} products={products} people={people} place={(r) => bin(r.from_bin_id)} placeTitle="Звідки" origin={(r) => (r.to_warehouse_id ? other(r.to_warehouse_id, '') : r.unit_labels ? 'вивантажено' : r.reason ? `списано: ${r.reason}` : 'видано')} originTitle="Куди" />
         </>

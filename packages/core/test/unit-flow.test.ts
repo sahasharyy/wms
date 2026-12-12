@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import { MemoryReplica, UnitFlow, encodeQr, encodeUnitQr, parseQr, unitState, unitText, type Change, type MovementDraft, type MovementRecord } from '@wms/core';
+import { MemoryReplica, UnitFlow, encodeQr, encodeUnitQr, parseQr, unitState, unitText, UNIT_RETURN_REASON, type Change, type MovementDraft, type MovementRecord } from '@wms/core';
 
 const WH = 'wh-1';
 const L = { a1: 'A0100001', a2: 'A0100002', rcv: 'RCV00001', shp: 'SHP00001', other: 'K9000001', piece: 'P0000001', box: 'X0000001' };
@@ -78,6 +78,29 @@ describe('UnitFlow', () => {
     expect(flow.manualCode('нема такого')).toBeNull();
     await flow.scan(flow.manualCode('A-01-1-2')!);
     expect(records).toMatchObject([{ to_bin_id: 'a2', unit_code: U.p1 }]);
+  });
+
+  test('повернення: лише вивантаженої; коробку перераховують; рух з причиною повернення', async () => {
+    flow.setMode('return');
+    await flow.scan(unit('box', 'b2'));
+    expect(last()).toEqual({ ok: false, text: unitText.inStockNoReturn('A-01-1-1') });
+    // Ще не прийнята (телефону невідома) — не повернення.
+    await flow.scan(unit('box', 'b1'));
+    expect(last()).toEqual({ ok: false, text: unitText.notShipped });
+    flow.setMode('ship');
+    await flow.scan(unit('box', 'b2'));
+    await flow.ship();
+    flow.setMode('return');
+    await flow.scan(unit('box', 'b2'));
+    expect(last().text).toBe(unitText.returnQty);
+    expect(flow.state.card?.qty).toBe(30);
+    flow.setQty(9);
+    await flow.scan(bin('a2'));
+    expect(records.at(-1)).toMatchObject({ from_bin_id: null, to_bin_id: 'a2', qty_base: 9, unit_code: U.b2, reason: UNIT_RETURN_REASON });
+    expect(last()).toEqual({ ok: true, text: unitText.returned('Цвяхи', 9, 'A-01-1-2') });
+    // Повернута — знову на складі.
+    await flow.scan(unit('box', 'b2'));
+    expect(last()).toEqual({ ok: false, text: unitText.inStockNoReturn('A-01-1-2') });
   });
 
   test('прийняття коробки: без кількості полицю не приймає; не в зону відвантаження', async () => {

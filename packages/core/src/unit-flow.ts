@@ -7,11 +7,15 @@ import type { BinRow, MovementRecord, ProductRow, StorageType, UnitLabelRow, Uni
  * - прийняття: скан наклейки → (для коробки — кількість) → скан полиці; товар з'являється на складі лише так;
  * - переміщення: скан наклейки → скан нової комірки, наклейка переїжджає цілою;
  * - вивантаження: скан наклейки → «Вивантажити», товар зникає із залишків;
+ * - повернення: скан вивантаженої наклейки → (для коробки — перерахована кількість) → скан полиці;
  * - довідка: що це за наклейка, де лежить, скільки.
  * Сервер перевіряє все ще раз (міграція 20261212000013): повторне перше сканування відхиляється.
  */
 
-export type UnitMode = 'receive' | 'move' | 'ship' | 'info';
+export type UnitMode = 'receive' | 'move' | 'ship' | 'return' | 'info';
+
+/** Причина руху, яким вивантажена наклейка повертається на склад (сервер вимагає її явно). */
+export const UNIT_RETURN_REASON = 'unit_returned';
 
 export interface UnitLookup {
   productByLabel(label: string): ProductRow | undefined;
@@ -73,6 +77,10 @@ export const unitText = {
   moved: (name: string, bin: string) => `Переміщено: ${name} → ${bin}`,
   shipped: (name: string, qty: number) => `Вивантажено: ${name}, ${qty}`,
   scanUnit: 'Скануйте наклейку товару',
+  notShipped: 'Ця наклейка не вивантажувалась із цього складу — повертати нічого. Якщо її ще не приймали, оберіть «Прийняття»',
+  inStockNoReturn: (bin: string) => `Ця наклейка на складі, комірка ${bin} — повертати нічого`,
+  returnQty: 'Перерахуйте, скільки повернулось у коробці, потім скануйте полицю',
+  returned: (name: string, qty: number, bin: string) => `Повернено: ${name}, ${qty} → ${bin}`,
   failed: (reason: string) => `Не вдалося записати: ${reason}`,
 };
 
@@ -130,14 +138,14 @@ export class UnitFlow {
     const p = parseQr(raw);
     if (p.kind === 'unit') return true;
     const { card, mode } = this._state;
-    return p.kind === 'bin' && !!card && (mode === 'receive' || mode === 'move');
+    return p.kind === 'bin' && !!card && (mode === 'receive' || mode === 'move' || mode === 'return');
   }
 
   /** Ручне введення: QR наклейки або, поки картка чекає комірку, код комірки. Повертає QR для {@link scan} або null. */
   manualCode(text: string): string | null {
     if (this.accepts(text)) return text;
     const { card, mode } = this._state;
-    if (!card || (mode !== 'receive' && mode !== 'move')) return null;
+    if (!card || (mode !== 'receive' && mode !== 'move' && mode !== 'return')) return null;
     const bin = this.lookup.findByText(text, this.warehouseId).bin;
     return bin ? encodeQr('bin', bin.label) : null;
   }
@@ -184,6 +192,14 @@ export class UnitFlow {
       this.set({ card: { ...base, bin: null, qty, isNew: true } });
       return this.ports.signal(true, qty === null ? unitText.enterQty : unitText.scanShelf);
     }
+    if (mode === 'return') {
+      if (st?.status === 'in_stock') return this.ports.signal(false, unitText.inStockNoReturn(bin?.code ?? '?'));
+      // Телефон знає вивантажені з цього складу; невідома — ще не прийнята (надруковані на телефон не йдуть).
+      if (st?.status !== 'shipped') return this.ports.signal(false, unitText.notShipped);
+      const qty = kind === 'piece' ? 1 : st.qty;
+      this.set({ card: { ...base, bin: null, qty, isNew: true } });
+      return this.ports.signal(true, kind === 'box' ? unitText.returnQty : unitText.scanShelf);
+    }
     // Переміщення і вивантаження — лише того, що лежить на цьому складі.
     if (!st || st.status === 'printed') return this.ports.signal(false, unitText.notInStock);
     if (st.status === 'shipped') return this.ports.signal(false, unitText.alreadyShipped);
@@ -197,14 +213,15 @@ export class UnitFlow {
     if (!card) return this.ports.signal(false, unitText.scanUnit);
     const bin = this.lookup.binByLabel(label);
     if (!bin || bin.warehouse_id !== this.warehouseId || !bin.is_active) return this.ports.signal(false, unitText.binUnknown);
-    if (mode === 'receive') {
+    if (mode === 'receive' || mode === 'return') {
       if (!card.qty) return this.ports.signal(false, unitText.qtyFirst);
       const zone = this.lookup.zoneTypeOfBin(bin.id);
       if (zone !== 'receiving' && zone !== 'storage') return this.ports.signal(false, unitText.wrongZone);
-      return this.commit(
-        { product_id: card.product.id, from_bin_id: null, to_bin_id: bin.id, qty_base: card.qty, unit_code: card.label },
-        unitText.received(card.product.name, card.qty, bin.code),
-      );
+      const draft: MovementDraft = { product_id: card.product.id, from_bin_id: null, to_bin_id: bin.id, qty_base: card.qty, unit_code: card.label };
+      if (mode === 'return') {
+        return this.commit({ ...draft, reason: UNIT_RETURN_REASON }, unitText.returned(card.product.name, card.qty, bin.code));
+      }
+      return this.commit(draft, unitText.received(card.product.name, card.qty, bin.code));
     }
     if (mode === 'move') {
       if (!card.bin || !card.qty) return this.ports.signal(false, unitText.notInStock);

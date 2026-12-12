@@ -598,7 +598,7 @@ try {
     await logout();
   });
 
-  await step('наклейки: товар «у коробці», друк унікальних QR, прийняття й вивантаження з телефона, вікно історії', async () => {
+  await step('наклейки: товар «у коробці», друк унікальних QR, прийняття, вивантаження й повернення з телефона, вікно історії', async () => {
     await login(stack.users.zav!);
     await nav('Товари');
     await page.getByRole('button', { name: 'Новий товар' }).click();
@@ -624,16 +624,25 @@ try {
       id: crypto.randomUUID(), product_id: productId('E2E-BOX'), from_bin_id: binId(from), to_bin_id: binId(to), qty_base: qty, document_id: null,
       reason, reverses_movement_id: null, user_id: user.id, device_seq: ++e2eDeviceSeq, created_at_device: new Date().toISOString(), unit_code: unit,
     });
-    const res = await pushBatch([move(null, 'A-01-1-1', 12, labels[0]!), move(null, 'A-01-1-1', 7, labels[1]!), move('A-01-1-1', null, 12, labels[0]!, 'unit_shipped'), move(null, 'A-01-1-1', 5, labels[1]!)], []);
-    expectEq(res.map((r) => r.status).join(','), 'accepted,accepted,accepted,rejected', 'результати пакета');
+    const res = await pushBatch(
+      [
+        move(null, 'A-01-1-1', 12, labels[0]!), move(null, 'A-01-1-1', 7, labels[1]!), move('A-01-1-1', null, 12, labels[0]!, 'unit_shipped'),
+        move(null, 'A-01-1-1', 5, labels[1]!), move(null, 'A-01-1-2', 4, labels[2]!, 'unit_returned'),
+        move(null, 'A-01-1-2', 10, labels[0]!, 'unit_returned'), move('A-01-1-2', null, 10, labels[0]!, 'unit_shipped'),
+      ],
+      [],
+    );
+    expectEq(res.map((r) => r.status).join(','), 'accepted,accepted,accepted,rejected,rejected,accepted,accepted', 'результати пакета');
     if (!/unit_already_received/.test(res[3]!.error ?? '')) throw new Error(`повторне прийняття: ${res[3]!.error}`);
+    if (!/unit_not_shipped/.test(res[4]!.error ?? '')) throw new Error(`повернення не вивантаженої: ${res[4]!.error}`);
     expectEq(q(`select coalesce(sum(qty), 0) from stock_balances where product_id = '${productId('E2E-BOX')}'`), '7', 'залишок E2E-BOX');
 
     await nav('Надходження і вивантаження');
     await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K1 · Склад Київ' });
     await page.getByLabel('Артикул, назва або код наклейки').fill('e2e-box');
-    await page.getByRole('heading', { name: 'Надходження (2)' }).waitFor();
-    await page.getByRole('heading', { name: 'Вивантаження (1)' }).waitFor();
+    await page.getByRole('heading', { name: 'Надходження (3)' }).waitFor();
+    await page.getByRole('heading', { name: 'Вивантаження (2)' }).waitFor();
+    await page.getByRole('row', { name: new RegExp(`E2E-BOX.*10 шт.*${labels[0]} \\(коробка\\).*A-01-1-2.*повернення`) }).waitFor();
     await page.getByRole('row', { name: new RegExp(`E2E-BOX.*12 шт.*${labels[0]} \\(коробка\\).*A-01-1-1.*вивантажено.*Комірник 1`) }).waitFor();
     if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-history.png`), fullPage: true });
     await logout();

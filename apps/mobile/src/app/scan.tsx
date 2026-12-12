@@ -10,17 +10,20 @@ import { confirmDialog } from '../lib/confirm';
 import { useScanFeedback } from '../lib/feedback';
 import { useApp } from '../state/app';
 
-type ScreenMode = FlowMode | 'ship';
+/** Режими лише для наклейок: увесь скан іде в UnitFlow. */
+type UnitOnlyMode = 'ship' | 'return';
+type ScreenMode = FlowMode | UnitOnlyMode;
 
 const MODES: Array<{ key: ScreenMode; title: string }> = [
   { key: 'receive', title: 'Прийняття' },
   { key: 'move', title: 'Переміщення' },
   { key: 'ship', title: 'Вивантаження' },
+  { key: 'return', title: 'Повернення' },
   { key: 'pick', title: 'Відбір' },
   { key: 'info', title: 'Довідка' },
 ];
 
-const UNIT_MODE: Record<ScreenMode, UnitMode> = { receive: 'receive', move: 'move', ship: 'ship', pick: 'info', info: 'info' };
+const UNIT_MODE: Record<ScreenMode, UnitMode> = { receive: 'receive', move: 'move', ship: 'ship', return: 'return', pick: 'info', info: 'info' };
 
 const FLASH_MS = 500;
 
@@ -84,23 +87,23 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
   );
   const step = useSyncExternalStore(flow.subscribe, flow.getState);
   const unitStep = useSyncExternalStore(units.subscribe, units.getState);
-  const [shipMode, setShipMode] = useState(false);
-  const mode: ScreenMode = shipMode ? 'ship' : step.mode;
+  const [unitOnly, setUnitOnly] = useState<UnitOnlyMode | null>(null);
+  const mode: ScreenMode = unitOnly ?? step.mode;
 
   const setMode = (m: ScreenMode) => {
-    setShipMode(m === 'ship');
+    setUnitOnly(m === 'ship' || m === 'return' ? m : null);
     units.setMode(UNIT_MODE[m]);
     setMessage(null);
-    if (m !== 'ship') void flow.setMode(m);
+    if (m !== 'ship' && m !== 'return') void flow.setMode(m);
   };
   const onCode = (raw: string) => {
-    if (mode === 'ship' || units.accepts(raw)) void units.scan(raw);
+    if (unitOnly || units.accepts(raw)) void units.scan(raw);
     else void flow.scan(raw);
   };
   const onManual = (text: string) => {
     const unitCode = units.manualCode(text);
     if (unitCode) void units.scan(unitCode);
-    else if (mode === 'ship') void units.scan(text);
+    else if (unitOnly) void units.scan(text);
     else void flow.manual(text);
   };
 
@@ -138,7 +141,7 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
           </Text>
         )}
 
-        {(unitStep.card || mode === 'ship') && (
+        {(unitStep.card || unitOnly) && (
           <UnitPanel
             mode={mode}
             card={unitStep.card}
@@ -474,7 +477,13 @@ function UnitPanel({
   const [text, setText] = useState('');
   useEffect(() => setText(card?.qty ? String(card.qty) : ''), [card?.label, card?.qty]);
   if (!card) {
-    return (
+    return mode === 'return' ? (
+      <Card>
+        <Text style={s.label}>Повернення</Text>
+        <Text style={s.big}>Відскануйте наклейку вивантаженого товару</Text>
+        <Text style={s.muted}>Для коробки перерахуйте, скільки повернулось, потім скануйте полицю. Повернення видно в адмінці серед надходжень.</Text>
+      </Card>
+    ) : (
       <Card>
         <Text style={s.label}>Вивантаження</Text>
         <Text style={s.big}>Відскануйте наклейку товару</Text>
@@ -502,7 +511,7 @@ function UnitPanel({
       ) : null}
       {card.isNew && card.kind === 'box' && (
         <View style={s.qtyWrap}>
-          <Text style={s.strong}>Скільки в коробці?</Text>
+          <Text style={s.strong}>{mode === 'return' ? 'Скільки повернулось у коробці?' : 'Скільки в коробці?'}</Text>
           <TextInput
             style={s.qtyInput}
             value={text}
@@ -515,7 +524,7 @@ function UnitPanel({
           />
         </View>
       )}
-      {mode === 'receive' && card.isNew && <Text style={s.next}>{card.qty ? 'Тепер скануйте полицю' : 'Введіть кількість, потім скануйте полицю'}</Text>}
+      {(mode === 'receive' || mode === 'return') && card.isNew && <Text style={s.next}>{card.qty ? 'Тепер скануйте полицю' : 'Введіть кількість, потім скануйте полицю'}</Text>}
       {mode === 'move' && <Text style={s.next}>Тепер скануйте комірку, куди перекладаєте</Text>}
       {mode === 'ship' && card.status === 'in_stock' && (
         <BigButton title={`Вивантажити ${card.qty ?? ''} ${card.product.base_unit || 'шт'}`} busy={busy} onPress={onShip} />

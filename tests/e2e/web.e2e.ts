@@ -318,7 +318,7 @@ try {
     if (got !== want) throw new Error(got);
   });
 
-  await step('наклейки: прийняття коробки з перерахунком, повтор відхиляється, вивантаження', async () => {
+  await step('наклейки: прийняття коробки з перерахунком, повтор відхиляється, вивантаження, повернення', async () => {
     const before = (await movements()).length;
     await page.getByRole('tab', { name: 'Прийняття' }).click();
     await manual(unitQr(0));
@@ -355,6 +355,36 @@ try {
     if (left.rows[0]!.n !== 0) throw new Error(`залишок PAINT-10: ${left.rows[0]!.n}`);
     await manual(unitQr(0));
     await text('Цю наклейку вже вивантажено').waitFor();
+
+    // Повернення: не вивантажену не повернути; коробку перераховують (повернулось 20 із 24).
+    await page.getByRole('tab', { name: 'Повернення' }).click();
+    await text('Відскануйте наклейку вивантаженого товару').waitFor();
+    await manual(unitQr(1));
+    await text('Ця наклейка не вивантажувалась із цього складу — повертати нічого. Якщо її ще не приймали, оберіть «Прийняття»').waitFor();
+    await manual(unitQr(0));
+    await text('Скільки повернулось у коробці?').waitFor();
+    await page.getByLabel('Кількість у коробці').filter({ visible: true }).fill('20');
+    await page.getByLabel('Кількість у коробці').filter({ visible: true }).press('Enter');
+    await manual('A-01-1-2');
+    await text('Повернено: Фарба 10 л, 20 → A-01-1-2').waitFor();
+    const back = await waitFor(
+      'повернення на сервері',
+      async () => (await fake.db.query<{ status: string; qty: number }>(`select status, qty from unit_labels where label = '${unitSeed[0]!.label}'`)).rows[0]!,
+      (r) => r.status === 'in_stock',
+    );
+    if (back.qty !== 20) throw new Error(JSON.stringify(back));
+    const reason = await fake.db.query<{ reason: string }>(`select m.reason from movements m join unit_labels u on u.id = m.unit_label_id where u.label = '${unitSeed[0]!.label}' order by m.server_seq desc limit 1`);
+    if (reason.rows[0]?.reason !== 'unit_returned') throw new Error(JSON.stringify(reason.rows));
+    // Повернуту коробку знову вивантажуємо, щоб далі інвентаризація бачила полицю як раніше.
+    await page.getByRole('tab', { name: 'Вивантаження' }).click();
+    await manual(unitQr(0));
+    await text('Вивантажити 20 шт').click();
+    await text('Вивантажено: Фарба 10 л, 20').waitFor();
+    await waitFor(
+      'повторне вивантаження на сервері',
+      async () => (await fake.db.query<{ status: string }>(`select status from unit_labels where label = '${unitSeed[0]!.label}'`)).rows[0]!.status,
+      (s) => s === 'shipped',
+    );
   });
 
   await step('інвентаризація стелажа: сліпий перерахунок, порожня комірка, розбіжності на сервері', async () => {

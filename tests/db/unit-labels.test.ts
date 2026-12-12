@@ -11,12 +11,12 @@ async function setup() {
   await db.query(`update products set storage_type = 'box' where id = $1`, [box]);
   const device = crypto.randomUUID();
   let seq = 0;
-  const push = async (moves: Array<{ product: string; from: string | null; to: string | null; qty: number; unit?: string }>) => {
+  const push = async (moves: Array<{ product: string; from: string | null; to: string | null; qty: number; unit?: string; reason?: string }>) => {
     const r = await rpc<PushResponse>(db, keeper, 'push_batch', {
       p_batch: {
         device_id: device, device_name: 't', device_clock: new Date().toISOString(), bin_counts: [],
         movements: moves.map((m) => ({
-          id: uuidv7(), product_id: m.product, from_bin_id: m.from, to_bin_id: m.to, qty_base: m.qty, document_id: null, reason: null,
+          id: uuidv7(), product_id: m.product, from_bin_id: m.from, to_bin_id: m.to, qty_base: m.qty, document_id: null, reason: m.reason ?? null,
           reverses_movement_id: null, user_id: keeper, device_seq: ++seq, created_at_device: new Date().toISOString(),
           ...(m.unit ? { unit_code: m.unit } : {}),
         })),
@@ -85,6 +85,29 @@ describe('унікальні наклейки', () => {
     expect(await push([{ product: box, from: k1.bins[1]!, to: null, qty: 10, unit: a }])).toEqual(['unit_not_in_bin']);
     // Без наклейки списання з полиці, як і раніше, заборонене.
     expect(await push([{ product: box, from: k1.bins[1]!, to: null, qty: 1 }])).toEqual(['writeoff_not_from_shipping']);
+  });
+
+  test('повернення: лише вивантаженої наклейки і лише явно; коробку перераховують; штука — 1', async () => {
+    const { k1, piece, box, push, labels, unit, stock } = await setup();
+    const [a, b] = await labels(box, 2);
+    const [p] = await labels(piece, 1);
+    await push([{ product: box, from: null, to: k1.bins[0]!, qty: 12, unit: a }]);
+    await push([{ product: piece, from: null, to: k1.bins[0]!, qty: 1, unit: p }]);
+    // Не вивантажена (на складі чи ще не прийнята) — повернути не можна.
+    expect(await push([{ product: box, from: null, to: k1.bins[1]!, qty: 12, unit: a, reason: 'unit_returned' }])).toEqual(['unit_not_shipped']);
+    expect(await push([{ product: box, from: null, to: k1.bins[1]!, qty: 3, unit: b, reason: 'unit_returned' }])).toEqual(['unit_not_shipped']);
+    await push([{ product: box, from: k1.bins[0]!, to: null, qty: 12, unit: a }, { product: piece, from: k1.bins[0]!, to: null, qty: 1, unit: p }]);
+    // Звичайне «прийняття» вивантаженої — як і раніше, відмова.
+    expect(await push([{ product: box, from: null, to: k1.bins[1]!, qty: 12, unit: a }])).toEqual(['unit_already_received']);
+    expect(await push([{ product: box, from: null, to: k1.shippingBin, qty: 9, unit: a, reason: 'unit_returned' }])).toEqual(['unit_receipt_zone']);
+    expect(await push([{ product: piece, from: null, to: k1.bins[1]!, qty: 2, unit: p, reason: 'unit_returned' }])).toEqual(['unit_qty_mismatch']);
+    // Повернулось 9 із 12.
+    expect(await push([{ product: box, from: null, to: k1.bins[1]!, qty: 9, unit: a, reason: 'unit_returned' }])).toEqual(['accepted']);
+    expect(await unit(a!)).toMatchObject({ status: 'in_stock', qty: 9, bin_id: k1.bins[1], warehouse_id: k1.warehouseId });
+    expect(await stock(box, k1.bins[1]!)).toBe(9);
+    // Повернуту коробку можна знову вивантажити — цілою новою кількістю.
+    expect(await push([{ product: box, from: k1.bins[1]!, to: null, qty: 9, unit: a }])).toEqual(['accepted']);
+    expect(await push([{ product: box, from: null, to: k1.receivingBin, qty: 9, unit: a, reason: 'unit_returned' }])).toEqual(['accepted']);
   });
 
   test('телефон отримує наклейки свого складу, включно з вивантаженими', async () => {
