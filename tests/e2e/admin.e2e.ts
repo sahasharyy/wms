@@ -116,6 +116,31 @@ async function planPoint(xm: number, ym: number) {
   return { x: box.x + ox + xm * scale, y: box.y + oy + ym * scale };
 }
 
+/** Рухи від комірника kom1, як їх відправляє телефон (push_batch). */
+let e2eDeviceSeq = 0;
+const e2eDevice = crypto.randomUUID();
+async function pushMoves(moves: Array<{ sku: string; from: string | null; to: string | null; qty: number; doc?: string }>) {
+  const user = stack.users.kom1!;
+  const bin = (code: string | null) => (code ? q(`select id from bins where code = '${code}' and warehouse_id = (select id from warehouses where code = 'K1')`) : null);
+  const res = await fetch(`${stack.url}/rest/v1/rpc/push_batch`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${stack.token(user)}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      p_batch: {
+        device_id: e2eDevice, device_name: 'e2e', device_clock: new Date().toISOString(), bin_counts: [],
+        movements: moves.map((m) => ({
+          id: crypto.randomUUID(), product_id: q(`select id from products where sku = '${m.sku}'`), from_bin_id: bin(m.from), to_bin_id: bin(m.to),
+          qty_base: m.qty, document_id: m.doc ?? null, reason: null, reverses_movement_id: null, user_id: user.id,
+          device_seq: ++e2eDeviceSeq, created_at_device: new Date().toISOString(),
+        })),
+      },
+    }),
+  });
+  if (!res.ok) throw new Error(`push_batch ${res.status} ${await res.text()}`);
+  const body = (await res.json()) as { results: Array<{ status: string }> };
+  if (body.results.some((r) => r.status === 'rejected')) throw new Error(JSON.stringify(body));
+}
+
 try {
   await step('комірник не входить в адмінку', async () => {
     await login(stack.users.kom1!);
@@ -371,6 +396,53 @@ try {
     await nav('Приймання');
     await page.getByLabel('Стан документів').selectOption('done');
     await page.getByRole('link', { name: `ПР-K1-${year}-00001` }).waitFor();
+    await logout();
+  });
+
+  await step('відвантаження: замовлення менеджера, лист відбору з резервом, відбір, завершення зі списанням', async () => {
+    const year = String(new Date().getFullYear() % 100).padStart(2, '0');
+    const number = `ВД-K1-${year}-00001`;
+    // TAPE-50 на полиці: 30 шт із приймання переносяться в A-01-1-1.
+    await pushMoves([{ sku: 'TAPE-50', from: 'RCV', to: 'A-01-1-1', qty: 30 }]);
+
+    await login(stack.users.sales!);
+    await nav('Відвантаження');
+    await page.getByRole('link', { name: 'Нове замовлення' }).click();
+    await page.getByRole('heading', { name: 'Нове замовлення' }).waitFor();
+    await page.getByLabel('Замовлення клієнта').fill('Клієнт 12');
+    await page.getByLabel('Товар для документа').fill('TAPE-50');
+    await page.getByRole('button', { name: 'Додати', exact: true }).click();
+    await page.getByText('Вкажіть кількість — ціле число більше нуля').waitFor();
+    await page.getByLabel('Кількість нової позиції').fill('20');
+    await page.getByRole('button', { name: 'Додати', exact: true }).click();
+    await page.getByRole('button', { name: 'Створити документ' }).click();
+    await page.getByRole('heading', { name: `Відвантаження ${number}` }).waitFor();
+    expectEq(q(`select status from documents where number = '${number}'`), 'draft', 'замовлення — чернетка');
+    expectEq(await page.getByRole('button', { name: 'Сформувати лист відбору' }).count(), 0, 'менеджер з продажу не формує лист');
+    await logout();
+
+    await login(stack.users.zav!);
+    await nav('Відвантаження');
+    await page.getByRole('link', { name: number }).click();
+    await page.getByRole('button', { name: 'Сформувати лист відбору' }).click();
+    await page.getByText('Лист відбору сформовано, усе зарезервовано.').waitFor();
+    await page.getByRole('row', { name: /A-01-1-1.*TAPE-50.*20/ }).waitFor();
+    const docId = q(`select id from documents where number = '${number}'`);
+    expectEq(q(`select string_agg(b.code || ':' || r.qty, ',') from reservations r join bins b on b.id = r.bin_id where r.document_id = '${docId}'`), 'A-01-1-1:20', 'резерв');
+    expectEq(q(`select available from stock_available s join products p on p.id = s.product_id join bins b on b.id = s.bin_id where p.sku = 'TAPE-50' and b.code = 'A-01-1-1'`), '10', 'доступне після резерву');
+
+    // Комірник відбирає в зону відвантаження — резерв знімається.
+    await pushMoves([{ sku: 'TAPE-50', from: 'A-01-1-1', to: 'SHP', qty: 20, doc: docId }]);
+    await page.reload();
+    await page.getByRole('row', { name: /TAPE-50.*20.*20.*відібрано/ }).waitFor();
+    await page.getByText('Незібраних резервів немає').waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-shipment.png`), fullPage: true });
+
+    await page.getByRole('button', { name: 'Завершити' }).click();
+    await page.getByText(/Завершено: списано 20 од\./).waitFor();
+    expectEq(q(`select status from documents where id = '${docId}'`), 'done', 'стан відвантаження');
+    expectEq(q(`select coalesce(sum(s.qty), 0) from stock_balances s join bins b on b.id = s.bin_id join products p on p.id = s.product_id where b.code = 'SHP' and p.sku = 'TAPE-50'`), '0', 'SHP після списання');
+    expectEq(q(`select count(*) from stock_balance_mismatches()`), '0', 'журнал і залишки');
     await logout();
   });
 

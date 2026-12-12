@@ -27,6 +27,7 @@ const L = {
   dead: 'DEAD0001',
   boltBox: 'BX000001',
   stale: 'ST000001',
+  shp: 'SHP00001',
 };
 
 function replica(): MemoryReplica {
@@ -39,6 +40,12 @@ function replica(): MemoryReplica {
   const changes: Change[] = [
     { table: 'zones', seq: 0, row: { id: 'z-rcv', warehouse_id: WH, type: 'receiving' } },
     { table: 'zones', seq: 0, row: { id: 'z-a', warehouse_id: WH, type: 'storage' } },
+    { table: 'zones', seq: 0, row: { id: 'z-shp', warehouse_id: WH, type: 'shipping' } },
+    bin('shp', 'SHP', L.shp, 'z-shp'),
+    { table: 'documents', seq: 0, row: { id: 'ship1', type: 'shipment', warehouse_id: WH, counterpart_warehouse_id: null, status: 'open', number: 'ВД-K1-26-00001', note: '', external_ref: null, created_at: '2026-12-11T00:00:00Z' } },
+    { table: 'document_lines', seq: 0, row: { id: 'sl1', document_id: 'ship1', line_no: 1, product_id: 'bolt', bin_id: null, qty_expected: 12 } },
+    { table: 'reservations', seq: 0, row: { id: 'rs2', document_id: 'ship1', product_id: 'bolt', bin_id: 'a2', qty: 7 } },
+    { table: 'reservations', seq: 0, row: { id: 'rs1', document_id: 'ship1', product_id: 'bolt', bin_id: 'a1', qty: 5 } },
     bin('rcv', 'RCV', L.rcv, 'z-rcv'),
     bin('rcv2', 'RCV-2', L.rcv2, 'z-rcv'),
     bin('a1', 'A-01-1-1', L.a1, 'z-a'),
@@ -114,6 +121,7 @@ beforeEach(() => {
       state.signals.push({ ok, text });
     },
     balances: () => state.balances,
+    unsynced: () => state.recorded.flat(),
   });
   h = Object.assign(state, { flow });
 });
@@ -342,6 +350,84 @@ describe('move', () => {
     h.flow.chooseWholeBin();
     await h.flow.scan(qr.product('bolt'));
     expect(h.flow.state).toMatchObject({ wholeBin: false, card: { product: { id: 'bolt' } } });
+  });
+});
+
+describe('pick', () => {
+  const ship = () => replica().document('ship1')!;
+
+  test('without an order nothing is scanned', async () => {
+    await h.flow.setMode('pick');
+    await h.flow.scan(qr.bin('a1'));
+    expect(last()).toEqual({ ok: false, text: flowText.pickNoDocument });
+    expect(h.flow.state.bin).toBeNull();
+  });
+
+  test('pick list in route order; a pick goes to the shipping bin with the order id and shrinks the list', async () => {
+    await h.flow.setMode('pick');
+    await h.flow.setDocument(ship());
+    expect(h.flow.pickList().map((l) => [l.bin?.code, l.qty])).toEqual([
+      ['A-01-1-1', 5],
+      ['A-01-1-2', 7],
+    ]);
+    await h.flow.scan(qr.bin('a1'));
+    await h.flow.scan(qr.product('bolt'));
+    expect(h.flow.state.card).toMatchObject({ product: { id: 'bolt' }, qty: 5 }); // кількість за листом
+    await h.flow.acceptPick();
+    expect(last()).toEqual({ ok: false, text: flowText.pickNoTarget });
+    await h.flow.scan(qr.bin('shp'));
+    expect(h.recorded).toEqual([[{ product_id: 'bolt', from_bin_id: 'a1', to_bin_id: 'shp', qty_base: 5, document_id: 'ship1' }]]);
+    expect(h.flow.state).toMatchObject({ bin: { id: 'a1' }, card: null, target: { id: 'shp' } });
+    expect(h.flow.pickList().map((l) => [l.bin?.code, l.qty])).toEqual([['A-01-1-2', 7]]);
+
+    // Далі ціль уже відома — кнопка записує одразу.
+    await h.flow.scan(qr.bin('a2'));
+    await h.flow.scan(qr.product('bolt'));
+    h.flow.setQty(6);
+    await h.flow.acceptPick();
+    expect(h.recorded[1]).toEqual([{ product_id: 'bolt', from_bin_id: 'a2', to_bin_id: 'shp', qty_base: 6, document_id: 'ship1' }]);
+    expect(h.flow.pickList().map((l) => l.qty)).toEqual([1]);
+  });
+
+  test('wrong product, unlisted bin, wrong zone — warnings', async () => {
+    await h.flow.setMode('pick');
+    await h.flow.setDocument(ship());
+    await h.flow.scan(qr.bin('rcv'));
+    expect(last()).toEqual({ ok: false, text: flowText.pickBinWrongZone });
+    await h.flow.scan(qr.bin('a1'));
+    await h.flow.scan(qr.product('nut'));
+    expect(last()).toEqual({ ok: false, text: flowText.pickProductNotInOrder });
+    expect(h.flow.state.card).toBeNull();
+    // Комірки, якої немає в листі, — попередження, але відібрати можна (інша комірка після нестачі).
+    await h.flow.scan(qr.bin('a1'));
+    await h.flow.scan(qr.product('bolt'));
+    h.flow.setQty(30);
+    await h.flow.scan(qr.bin('shp'));
+    await h.flow.scan(qr.bin('a1'));
+    expect(last()).toEqual({ ok: false, text: flowText.pickBinNotListed('A-01-1-1') });
+    await h.flow.scan(qr.product('bolt'));
+    expect(last()).toEqual({ ok: false, text: flowText.pickProductNotInBin('A-01-1-1') });
+    expect(h.flow.state.card?.qty).toBe(1);
+  });
+
+  test('alternatives: other storage bins with stock minus reservations', async () => {
+    await h.flow.setMode('pick');
+    await h.flow.setDocument(ship());
+    await h.flow.scan(qr.bin('a1'));
+    await h.flow.scan(qr.product('bolt'));
+    // a2: 7 залишку, 7 у резерві — доступного немає.
+    expect(h.flow.pickAlternatives()).toEqual([]);
+    h.balances.set(balanceKey('bolt', 'a2'), 10);
+    expect(h.flow.pickAlternatives().map((x) => [x.bin.code, x.available])).toEqual([['A-01-1-2', 3]]);
+  });
+
+  test('the order is remembered per mode', async () => {
+    await h.flow.setMode('pick');
+    await h.flow.setDocument(ship());
+    await h.flow.setMode('move');
+    expect(h.flow.state.document).toBeNull();
+    await h.flow.setMode('pick');
+    expect(h.flow.state.document?.id).toBe('ship1');
   });
 });
 

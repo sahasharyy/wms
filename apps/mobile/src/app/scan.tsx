@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Redirect, router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ScanFlow, liveDocumentProgress, type DocumentRow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
+import { ScanFlow, liveDocumentProgress, unsyncedMovements, type DocumentRow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
 import type { SqliteReplica } from '@wms/local-db';
 import { Scanner } from '../components/Scanner';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
@@ -12,6 +12,7 @@ import { useApp } from '../state/app';
 const MODES: Array<{ key: FlowMode; title: string }> = [
   { key: 'receive', title: 'Приймання' },
   { key: 'move', title: 'Переміщення' },
+  { key: 'pick', title: 'Відбір' },
   { key: 'info', title: 'Довідка' },
 ];
 
@@ -39,14 +40,14 @@ export default function ScanScreen() {
 
 /** Екран лише показує стан ScanFlow (@wms/core) і передає йому скани й натискання. */
 function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: UUID; warehouseCode: string; replica: SqliteReplica }) {
-  const { balances, record, status } = useApp();
+  const { balances, record, status, entries } = useApp();
   const feedback = useScanFeedback();
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [flash, setFlash] = useState<'ok' | 'error' | null>(null);
 
   // Порти читають актуальні значення через ref: ScanFlow створюється один раз на склад.
-  const live = useRef({ balances, record, feedback });
-  live.current = { balances, record, feedback };
+  const live = useRef({ balances, record, feedback, entries });
+  live.current = { balances, record, feedback, entries };
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -61,6 +62,7 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
         record: (drafts) => live.current.record(drafts),
         confirm: confirmDialog,
         balances: () => live.current.balances,
+        unsynced: () => unsyncedMovements(live.current.entries, replica.currentCursor),
         signal: (ok, text) => {
           if (ok) live.current.feedback.success();
           else live.current.feedback.error();
@@ -115,7 +117,18 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
           </Text>
         )}
 
-        {mode === 'receive' && <ReceiptDocument replica={replica} warehouseId={warehouseId} selected={step.document} busy={step.busy} onSelect={(d) => void flow.setDocument(d)} />}
+        {(mode === 'receive' || mode === 'pick') && (
+          <DocumentPicker
+            type={mode === 'pick' ? 'shipment' : 'receipt'}
+            replica={replica}
+            warehouseId={warehouseId}
+            selected={step.document}
+            busy={step.busy}
+            onSelect={(d) => void flow.setDocument(d)}
+          />
+        )}
+
+        {mode === 'pick' && step.document && <PickPanel flow={flow} qtyText={qtyText} />}
 
         {mode === 'receive' && (
           <Card>
@@ -228,14 +241,16 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
   );
 }
 
-/** Вибір документа приймання і прогрес за ним: підсумки сервера плюс власна черга телефона. */
-function ReceiptDocument({
+/** Вибір документа (приймання чи замовлення) і поступ за ним: підсумки сервера плюс власна черга телефона. */
+function DocumentPicker({
+  type,
   replica,
   warehouseId,
   selected,
   busy,
   onSelect,
 }: {
+  type: 'receipt' | 'shipment';
   replica: SqliteReplica;
   warehouseId: UUID;
   selected: DocumentRow | null;
@@ -246,8 +261,8 @@ function ReceiptDocument({
   const [picking, setPicking] = useState(false);
   const docs = useMemo(() => {
     void replicaVersion;
-    return replica.openDocuments(warehouseId, 'receipt');
-  }, [replica, warehouseId, replicaVersion]);
+    return replica.openDocuments(warehouseId, type);
+  }, [replica, warehouseId, type, replicaVersion]);
   const progress = useMemo(() => {
     void replicaVersion;
     if (!selected) return [];
@@ -271,14 +286,17 @@ function ReceiptDocument({
     <Card>
       <Text style={s.label}>Документ</Text>
       <Pressable accessibilityRole="button" disabled={busy} onPress={() => setPicking((v) => !v)}>
-        <Text style={s.big}>{selected ? selected.number : 'Без документа'}</Text>
+        <Text style={s.big}>{selected ? selected.number : type === 'shipment' ? 'Оберіть замовлення' : 'Без документа'}</Text>
         <Text style={s.muted}>{picking ? 'Оберіть документ' : `Змінити · відкритих: ${docs.length}`}</Text>
       </Pressable>
       {picking && (
         <View style={s.docList}>
-          <Pressable accessibilityRole="button" style={[s.docItem, !selected && s.docItemActive]} onPress={() => choose(null)}>
-            <Text style={s.line}>Без документа</Text>
-          </Pressable>
+          {type === 'receipt' && (
+            <Pressable accessibilityRole="button" style={[s.docItem, !selected && s.docItemActive]} onPress={() => choose(null)}>
+              <Text style={s.line}>Без документа</Text>
+            </Pressable>
+          )}
+          {type === 'shipment' && docs.length === 0 && <Text style={s.muted}>Відкритих замовлень немає</Text>}
           {docs.map((d) => (
             <Pressable key={d.id} accessibilityRole="button" style={[s.docItem, selected?.id === d.id && s.docItemActive]} onPress={() => choose(d)}>
               <Text style={s.strong}>{d.number}</Text>
@@ -297,11 +315,66 @@ function ReceiptDocument({
           return (
             <Text key={p.product_id} style={[s.line, { color }]}>
               {product ? product.name : p.product_id.slice(0, 8)} — {qty}
-              {p.status === 'unplanned' ? ' · поза документом' : p.status === 'over' ? ' · понад план' : ''}
+              {p.status === 'unplanned' ? ' · поза документом' : p.status === 'over' ? (type === 'shipment' ? ' · понад замовлення' : ' · понад план') : ''}
             </Text>
           );
         })}
     </Card>
+  );
+}
+
+/** Відбір: лист відбору за маршрутом, комірка відвантаження, картка поточного товару і нестача. */
+function PickPanel({ flow, qtyText }: { flow: ScanFlow; qtyText: (p: ProductRow, qty: number) => string }) {
+  const step = useSyncExternalStore(flow.subscribe, flow.getState);
+  const [shortage, setShortage] = useState(false);
+  useEffect(() => setShortage(false), [step.card?.product.id, step.bin?.id]);
+  const lines = flow.pickList();
+  const book = step.card && step.bin ? flow.bookQty(step.card.product.id, step.bin.id) : null;
+  const alternatives = shortage ? flow.pickAlternatives() : [];
+  return (
+    <>
+      <Card>
+        <Text style={s.label}>Куди класти</Text>
+        <Text style={s.big}>{step.target ? step.target.code : 'Відскануйте комірку зони «Відвантаження»'}</Text>
+      </Card>
+      <Card>
+        <Text style={s.label}>Лист відбору</Text>
+        {lines.length === 0 && <Text style={s.muted}>Усе за листом відібрано</Text>}
+        {lines.map((l) => (
+          <Text key={`${l.bin_id}|${l.product_id}`} style={[s.line, step.bin?.id === l.bin_id && s.strong]}>
+            {l.bin?.code ?? '?'} — {l.product ? `${l.product.name}, ${qtyText(l.product, l.qty)}` : l.qty}
+          </Text>
+        ))}
+      </Card>
+      <Card>
+        <Text style={s.label}>Комірка відбору</Text>
+        <Text style={s.big}>{step.bin ? step.bin.code : 'Відскануйте комірку з листа'}</Text>
+        {step.bin && !step.card && <Text style={s.muted}>Скануйте товар</Text>}
+        {step.card && (
+          <>
+            <ProductLine product={step.card.product} />
+            {book !== null && (
+              <Text style={[s.muted, step.card.qty > book && { color: colors.warn }]}>За обліком у комірці: {qtyText(step.card.product, Math.max(book, 0))}</Text>
+            )}
+            <QtyEditor qty={step.card.qty} onChange={(n) => flow.setQty(n)} caption={qtyText(step.card.product, step.card.qty)} />
+            <BigButton title={`Відібрати ${step.card.qty} ${step.card.product.base_unit || 'шт'}`} busy={step.busy} onPress={() => void flow.acceptPick()} />
+            <BigButton title="Нестача: де ще є" variant="secondary" onPress={() => setShortage((v) => !v)} />
+            {shortage && (
+              <View style={s.hints}>
+                <Text style={s.muted}>Доступно станом на останню синхронізацію:</Text>
+                {alternatives.length === 0 && <Text style={s.muted}>Іншого доступного залишку немає</Text>}
+                {alternatives.slice(0, 5).map((a) => (
+                  <Text key={a.bin.id} style={s.line}>
+                    {a.bin.code} — {qtyText(step.card!.product, a.available)}
+                  </Text>
+                ))}
+              </View>
+            )}
+            <BigButton title="Скасувати картку" variant="secondary" onPress={() => flow.cancelCard()} />
+          </>
+        )}
+      </Card>
+    </>
   );
 }
 
@@ -382,7 +455,7 @@ const s = StyleSheet.create({
     borderColor: colors.border,
   },
   modeBtnActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  modeText: { fontSize: 16, fontWeight: '600', color: colors.text },
+  modeText: { fontSize: 14, fontWeight: '600', color: colors.text },
   modeTextActive: { color: '#fff' },
   content: { padding: 12, gap: 12 },
   message: { fontSize: 18, fontWeight: '700' },

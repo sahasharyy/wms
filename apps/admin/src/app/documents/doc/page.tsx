@@ -9,9 +9,14 @@ import { Button, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui
 import {
   DOCUMENT_STATUS_NAMES,
   LINE_STATUS_NAMES,
+  completeShipment,
   loadDocument,
+  loadPickList,
+  releaseShipment,
   saveDocument,
   setDocumentStatus,
+  type PickLine,
+  type Shortage,
   type DocumentLine,
   type DocumentRow,
   type ProgressRow,
@@ -49,7 +54,7 @@ function DocumentEditor() {
   const router = useRouter();
   const id = params.get('id');
   const newWarehouse = params.get('new');
-  const { warehouses, access } = useSession();
+  const { warehouses, access, session } = useSession();
 
   const [products, setProducts] = useState<Product[]>();
   const [doc, setDoc] = useState<DocumentRow | null>(null);
@@ -61,6 +66,8 @@ function DocumentEditor() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<string>();
+  const [pickList, setPickList] = useState<PickLine[]>([]);
+  const [shortages, setShortages] = useState<Shortage[]>();
 
   const load = useCallback(async () => {
     setError(undefined);
@@ -71,6 +78,7 @@ function DocumentEditor() {
         setDoc(loaded.doc);
         setProgress(loaded.progress);
         setLines(loaded.lines.map(toEdit));
+        setPickList(loaded.doc.type === 'shipment' ? await loadPickList(loaded.doc.id) : []);
         setForm({ number: loaded.doc.number, note: loaded.doc.note, external_ref: loaded.doc.external_ref ?? '' });
       } else {
         setDoc(null);
@@ -92,8 +100,16 @@ function DocumentEditor() {
 
   const warehouseId = doc?.warehouse_id ?? newWarehouse ?? '';
   const warehouse = warehouses.find((w) => w.id === warehouseId);
+  const type: 'receipt' | 'shipment' = doc ? (doc.type === 'shipment' ? 'shipment' : 'receipt') : params.get('type') === 'shipment' ? 'shipment' : 'receipt';
+  const isShipment = type === 'shipment';
   const open = !doc || doc.status === 'open' || doc.status === 'draft';
-  const canEdit = !!warehouse && access.canManageWarehouse(warehouse.id) && open;
+  const manages = !!warehouse && access.canManageWarehouse(warehouse.id);
+  // Дзеркало can_edit_document у базі: завідувач, або автор-менеджер чернетки замовлення.
+  const canEdit =
+    open &&
+    !!warehouse &&
+    (manages || (isShipment && (doc ? doc.status === 'draft' && doc.created_by === session?.user.id && access.canCreateShipment(warehouse.id) : access.canCreateShipment(warehouse.id))));
+  const listHref = isShipment ? '/shipments/' : '/documents/';
   const productById = useMemo(() => new Map((products ?? []).map((p) => [p.id, p])), [products]);
 
   if (loading) return <Spinner />;
@@ -104,23 +120,26 @@ function DocumentEditor() {
     setDirty(true);
     setSaved(undefined);
   };
-  const badQty = lines.some((l) => parseQty(l.qty) === 'bad');
+  const badQty = lines.some((l) => {
+    const q = parseQty(l.qty);
+    return q === 'bad' || (isShipment && !q);
+  });
 
   async function save(e?: FormEvent) {
     e?.preventDefault();
-    if (badQty) return setError('Кількість — ціле число без знаків; порожньо — приймання всліпу');
+    if (badQty) return setError(isShipment ? 'Кількість у замовленні — ціле число більше нуля' : 'Кількість — ціле число без знаків; порожньо — приймання всліпу');
     setBusy(true);
     setError(undefined);
     try {
       const res = await saveDocument({
-        ...(doc ? { id: doc.id } : { warehouse_id: warehouseId }),
+        ...(doc ? { id: doc.id } : { warehouse_id: warehouseId, type }),
         number: form.number,
         note: form.note,
         external_ref: form.external_ref,
         lines: lines.map((l) => ({ product_id: l.product_id, qty_expected: parseQty(l.qty) as number | null })),
       });
       setSaved(doc ? 'Збережено' : `Створено ${res.number}`);
-      if (!doc) router.replace(`/documents/doc/?id=${res.id}`);
+      if (!doc) router.replace(`${isShipment ? '/shipments/doc/' : '/documents/doc/'}?id=${res.id}`);
       else await load();
     } catch (err) {
       setError(humanError(err));
@@ -132,13 +151,32 @@ function DocumentEditor() {
   async function close(status: 'done' | 'cancelled') {
     const question =
       status === 'done'
-        ? `Завершити ${doc!.number}? Після цього позиції не змінюються; рухи, відскановані офлайн до завершення, усе одно потраплять у журнал.`
+        ? isShipment
+          ? `Завершити ${doc!.number}? Відібране буде списано із зони відвантаження, резерв незібраного знімається, позиції більше не змінюються.`
+          : `Завершити ${doc!.number}? Після цього позиції не змінюються; рухи, відскановані офлайн до завершення, усе одно потраплять у журнал.`
         : `Скасувати ${doc!.number}? Документ лишиться в історії, але змінити його вже не можна.`;
     if (!window.confirm(question)) return;
     setBusy(true);
     setError(undefined);
     try {
-      await setDocumentStatus(doc!.id, status);
+      if (status === 'done' && isShipment) {
+        const off = await completeShipment(doc!.id);
+        const total = off.reduce((n, x) => n + x.qty, 0);
+        setSaved(off.length ? `Завершено: списано ${fmt.format(total)} од. (${off.length} поз.) із зони відвантаження` : 'Завершено: у зоні відвантаження за цим документом нічого не лежало');
+      } else await setDocumentStatus(doc!.id, status);
+      await load();
+    } catch (err) {
+      setError(humanError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function release() {
+    setBusy(true);
+    setError(undefined);
+    try {
+      setShortages(await releaseShipment(doc!.id));
       await load();
     } catch (err) {
       setError(humanError(err));
@@ -150,16 +188,21 @@ function DocumentEditor() {
   const doneBy = new Map(progress.map((p) => [p.product_id, p.qty_done]));
   const planned = new Set(lines.map((l) => l.product_id));
   const unplanned = progress.filter((p) => !planned.has(p.product_id) && p.qty_done !== 0);
-  const title = doc ? `Приймання ${doc.number}` : 'Нове приймання';
+  const title = isShipment ? (doc ? `Відвантаження ${doc.number}` : 'Нове замовлення') : doc ? `Приймання ${doc.number}` : 'Нове приймання';
 
   return (
     <>
       <PageHeader title={title}>
         {doc ? <span className={`badge badge-doc-${doc.status}`}>{DOCUMENT_STATUS_NAMES[doc.status]}</span> : null}
-        <Link className="btn btn-ghost" href="/documents/">
+        <Link className="btn btn-ghost" href={listHref}>
           До списку
         </Link>
-        {doc && canEdit ? (
+        {doc && isShipment && manages && open ? (
+          <Button disabled={busy || dirty} title={dirty ? 'Спершу збережіть зміни' : undefined} onClick={release}>
+            {doc.status === 'draft' ? 'Сформувати лист відбору' : 'Перебудувати лист відбору'}
+          </Button>
+        ) : null}
+        {doc && manages && open ? (
           <>
             <Button disabled={busy || dirty} title={dirty ? 'Спершу збережіть зміни' : undefined} onClick={() => close('done')}>
               Завершити
@@ -173,7 +216,13 @@ function DocumentEditor() {
       {error ? <Notice kind="error">{error}</Notice> : null}
       {saved ? <Notice kind="success">{saved}</Notice> : null}
       {!open ? <Notice>Документ закрито: позиції й реквізити не змінюються. Етикетки можна друкувати й далі.</Notice> : null}
-      {open && !canEdit ? <Notice kind="warning">Змінювати документи цього складу може власник або завідувач складу.</Notice> : null}
+      {open && !canEdit ? (
+        <Notice kind="warning">
+          {isShipment && doc?.status === 'open'
+            ? 'Лист відбору сформовано: позиції змінює власник або завідувач складу.'
+            : 'Змінювати документи цього складу може власник або завідувач складу.'}
+        </Notice>
+      ) : null}
 
       <form onSubmit={save}>
         <section className="panel">
@@ -184,7 +233,7 @@ function DocumentEditor() {
             <Field label="Номер" hint={doc ? undefined : 'Порожньо — видасть база'}>
               <input value={form.number} placeholder="автоматично" disabled={!canEdit} onChange={(e) => (setForm({ ...form, number: e.target.value }), setDirty(true))} maxLength={60} />
             </Field>
-            <Field label="Накладна постачальника">
+            <Field label={isShipment ? 'Замовлення клієнта' : 'Накладна постачальника'}>
               <input value={form.external_ref} disabled={!canEdit} onChange={(e) => (setForm({ ...form, external_ref: e.target.value }), setDirty(true))} maxLength={120} />
             </Field>
             <Field label="Примітка">
@@ -196,7 +245,11 @@ function DocumentEditor() {
         <section className="panel stack">
           <h2>Позиції</h2>
           {lines.length === 0 && unplanned.length === 0 ? (
-            <p className="muted">Позицій ще немає. Додайте товари з довідника; кількість можна лишити порожньою — тоді комірник прийматиме всліпу.</p>
+            <p className="muted">
+              {isShipment
+                ? 'Позицій ще немає. Додайте товари з довідника й кількості; далі завідувач сформує лист відбору.'
+                : 'Позицій ще немає. Додайте товари з довідника; кількість можна лишити порожньою — тоді комірник прийматиме всліпу.'}
+            </p>
           ) : (
             <div className="table-wrap">
               <table className="grid">
@@ -204,8 +257,8 @@ function DocumentEditor() {
                   <tr>
                     <th>Артикул</th>
                     <th>Назва</th>
-                    <th className="num">Очікується</th>
-                    <th className="num">Прийнято</th>
+                    <th className="num">{isShipment ? 'Замовлено' : 'Очікується'}</th>
+                    <th className="num">{isShipment ? 'Відібрано' : 'Прийнято'}</th>
                     <th>Стан</th>
                     {canEdit ? <th /> : null}
                   </tr>
@@ -225,8 +278,8 @@ function DocumentEditor() {
                             <input
                               value={l.qty}
                               inputMode="numeric"
-                              placeholder="всліпу"
-                              aria-label={`Очікується: ${p?.sku ?? ''}`}
+                              placeholder={isShipment ? '' : 'всліпу'}
+                              aria-label={`${isShipment ? 'Замовлено' : 'Очікується'}: ${p?.sku ?? ''}`}
                               aria-invalid={qty === 'bad'}
                               onChange={(e) => edit((ls) => ls.map((x, j) => (j === i ? { ...x, qty: e.target.value } : x)))}
                               style={{ width: 110, textAlign: 'right' }}
@@ -240,7 +293,7 @@ function DocumentEditor() {
                         </td>
                         <td className="num">{fmt.format(done)}</td>
                         <td>
-                          <span className={`badge badge-line-${st}`}>{LINE_STATUS_NAMES[st]}</span>
+                          <span className={`badge badge-line-${st}`}>{isShipment && st === 'complete' ? 'відібрано' : LINE_STATUS_NAMES[st]}</span>
                         </td>
                         {canEdit ? (
                           <td>
@@ -271,7 +324,7 @@ function DocumentEditor() {
               </table>
             </div>
           )}
-          {canEdit && products ? <AddLine products={products} taken={planned} onAdd={(pid, qty) => edit((ls) => [...ls, { product_id: pid, qty }])} /> : null}
+          {canEdit && products ? <AddLine products={products} taken={planned} qtyRequired={isShipment} onAdd={(pid, qty) => edit((ls) => [...ls, { product_id: pid, qty }])} /> : null}
           {canEdit ? (
             <div className="row">
               <Button type="submit" variant="primary" disabled={busy || (!dirty && !!doc) || badQty}>
@@ -283,7 +336,11 @@ function DocumentEditor() {
         </section>
       </form>
 
-      {products && lines.length ? (
+      {isShipment && doc && doc.status !== 'draft' ? (
+        <PickListPanel doc={doc} lines={pickList} shortages={shortages} products={productById} warehouseCode={warehouse.code} />
+      ) : null}
+
+      {!isShipment && products && lines.length ? (
         <DocumentLabels
           key={doc?.id ?? 'new'}
           lines={lines}
@@ -296,7 +353,7 @@ function DocumentEditor() {
   );
 }
 
-function AddLine({ products, taken, onAdd }: { products: Product[]; taken: Set<string>; onAdd(productId: string, qty: string): void }) {
+function AddLine({ products, taken, qtyRequired, onAdd }: { products: Product[]; taken: Set<string>; qtyRequired: boolean; onAdd(productId: string, qty: string): void }) {
   const [text, setText] = useState('');
   const [qty, setQty] = useState('');
   const [hint, setHint] = useState<string>();
@@ -307,6 +364,10 @@ function AddLine({ products, taken, onAdd }: { products: Product[]; taken: Set<s
     const p = options.find((o) => o.sku.toLowerCase() === sku);
     if (!p) {
       setHint(products.some((o) => o.sku.toLowerCase() === sku && taken.has(o.id)) ? 'Цей товар уже в документі' : 'Виберіть товар зі списку (артикул)');
+      return;
+    }
+    if (qtyRequired && !/^[1-9]\d{0,7}$/.test(qty.trim())) {
+      setHint('Вкажіть кількість — ціле число більше нуля');
       return;
     }
     onAdd(p.id, qty.trim());
@@ -338,7 +399,7 @@ function AddLine({ products, taken, onAdd }: { products: Product[]; taken: Set<s
         </datalist>
       </Field>
       <Field label="Кількість">
-        <input value={qty} onChange={(e) => setQty(e.target.value)} inputMode="numeric" placeholder="всліпу" style={{ width: 110 }} aria-label="Кількість нової позиції" />
+        <input value={qty} onChange={(e) => setQty(e.target.value)} inputMode="numeric" placeholder={qtyRequired ? '' : 'всліпу'} style={{ width: 110 }} aria-label="Кількість нової позиції" />
       </Field>
       <Button type="button" onClick={add}>
         Додати
@@ -471,6 +532,61 @@ function DocumentLabels(props: { lines: EditLine[]; products: Map<string, Produc
         </span>
       </div>
       <p className="muted">Зсув для калібрування принтера — спільний зі сторінкою «Етикетки». Друкувати в масштабі 100 %.</p>
+    </section>
+  );
+}
+
+/** Лист відбору: незібрані резерви в порядку обходу складу; друкується з браузера. */
+function PickListPanel(props: { doc: DocumentRow; lines: PickLine[]; shortages?: Shortage[]; products: Map<string, Product>; warehouseCode: string }) {
+  const name = (id: string) => props.products.get(id);
+  return (
+    <section className="panel stack pick-list">
+      <h2>Лист відбору</h2>
+      {props.shortages && props.shortages.length > 0 ? (
+        <Notice kind="warning">
+          Не вистачає доступного залишку:{' '}
+          {props.shortages.map((s) => `${name(s.product_id)?.sku ?? '?'} — ${fmt.format(s.missing)} ${name(s.product_id)?.base_unit ?? ''}`).join('; ')}. Решту зарезервовано; після
+          надходження перебудуйте лист.
+        </Notice>
+      ) : props.shortages ? (
+        <Notice kind="success">Лист відбору сформовано, усе зарезервовано.</Notice>
+      ) : null}
+      {props.lines.length === 0 ? (
+        <p className="muted">{props.doc.status === 'open' ? 'Незібраних резервів немає: усе відібрано або залишку бракує.' : 'Документ закрито, резервів немає.'}</p>
+      ) : (
+        <>
+          <p className="muted">
+            Склад {props.warehouseCode}, документ {props.doc.number}. Порядок — маршрут по складу: стелаж, рівень, позиція. Комірник бачить цей самий лист на телефоні.
+          </p>
+          <div className="table-wrap">
+            <table className="grid">
+              <thead>
+                <tr>
+                  <th>Комірка</th>
+                  <th>Артикул</th>
+                  <th>Назва</th>
+                  <th className="num">Відібрати</th>
+                </tr>
+              </thead>
+              <tbody>
+                {props.lines.map((l) => (
+                  <tr key={`${l.bin_id}|${l.product_id}`}>
+                    <td className="mono">{l.bin_code}</td>
+                    <td className="mono">{name(l.product_id)?.sku ?? '?'}</td>
+                    <td>{name(l.product_id)?.name ?? ''}</td>
+                    <td className="num">
+                      {fmt.format(l.qty)} {name(l.product_id)?.base_unit ?? ''}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="row">
+            <Button onClick={() => window.print()}>Друкувати лист</Button>
+          </div>
+        </>
+      )}
     </section>
   );
 }

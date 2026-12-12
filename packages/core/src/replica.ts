@@ -139,6 +139,10 @@ export class MemoryReplica implements Replica {
   documentTotals(documentId: UUID): DocumentTotalRow[] {
     return this.rows<DocumentTotalRow>('document_totals').filter((t) => t.document_id === documentId);
   }
+  /** Усі резерви в репліці (лише відкритих документів: закриття знімає їх на сервері). */
+  reservations(): ReservationRow[] {
+    return this.rows<ReservationRow>('reservations');
+  }
   reservationsOf(documentId: UUID): ReservationRow[] {
     return this.rows<ReservationRow>('reservations').filter((r) => r.document_id === documentId);
   }

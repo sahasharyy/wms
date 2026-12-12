@@ -254,6 +254,45 @@ try {
     await text('Змінити · відкритих: 1').waitFor();
   });
 
+  await step('відбір за замовленням: лист, комірка відвантаження, резерв знято', async () => {
+    // Замовлення з листом відбору (як після «Сформувати лист відбору» в адмінці).
+    await fake.db.exec(`
+      with d as (
+        insert into documents (type, warehouse_id, status, external_ref)
+        select 'shipment', id, 'open', 'Клієнт 5' from warehouses where code = 'K1' returning id, warehouse_id
+      ), l as (
+        insert into document_lines (document_id, line_no, product_id, qty_expected)
+        select d.id, 1, p.id, 30 from d, products p where p.sku = 'BLT-M8x40'
+      )
+      insert into reservations (document_id, product_id, bin_id, qty)
+      select d.id, p.id, b.id, 30 from d, products p, bins b where p.sku = 'BLT-M8x40' and b.code = 'A-01-1-1' and b.warehouse_id = d.warehouse_id`);
+    await text(/^Черга \(0\)/).click();
+    await text('Синхронізувати зараз').click();
+    await waitFor('синхронізація', async () => text('Черга порожня').count(), (n) => n > 0);
+    await page.goBack();
+    await page.getByRole('tab', { name: 'Відбір' }).click();
+    await text('Оберіть замовлення').click();
+    await text('Клієнт 5').click();
+    await text('ВД-K1-26-00001').waitFor();
+    await text('A-01-1-1 — Болт М8×40 DIN 933, 30 шт').waitFor();
+    await manual('SHP');
+    await text('Класти в SHP').waitFor();
+    await manual('NUT-M8');
+    await text('Спершу відскануйте комірку').waitFor();
+    await manual('A-01-1-1');
+    await manual('BLT-M8x40');
+    await text('Відібрати 30 шт').click();
+    await text(/^Відібрано: Болт/).waitFor();
+    await text('Усе за листом відібрано').waitFor();
+    await waitFor(
+      'резерв знято на сервері',
+      async () => (await fake.db.query<{ n: number }>('select count(*)::int as n from reservations')).rows[0]!.n,
+      (n) => n === 0,
+    );
+    const m = (await movements()).at(-1);
+    if (JSON.stringify(m) !== JSON.stringify({ product: 'BLT-M8x40', from: 'A-01-1-1', to: 'SHP', qty: 30 })) throw new Error(JSON.stringify(m));
+  });
+
   await step('залишки сервера збігаються з журналом', async () => {
     const r = await fake.db.query<{ n: number }>('select count(*)::int as n from stock_balance_mismatches()');
     if (r.rows[0]!.n !== 0) throw new Error('stock_balance_mismatches');
@@ -262,9 +301,10 @@ try {
     );
     const got = JSON.stringify(b.rows);
     const want = JSON.stringify([
-      { code: 'A-01-1-1', qty: 120 },
+      { code: 'A-01-1-1', qty: 90 },
       { code: 'A-01-1-2', qty: 85 },
       { code: 'RCV', qty: 150 },
+      { code: 'SHP', qty: 30 },
     ]);
     if (got !== want) throw new Error(got);
   });

@@ -131,3 +131,16 @@ table.grid td.num, table.grid th.num { text-align: right; font-variant-numeric: 
 .badge-line-over, .badge-line-unplanned { background: var(--danger-soft); color: var(--danger); }
 input[aria-invalid='true'] { border-color: var(--danger); }
 .page-actions .badge { align-self: center; font-size: 0.85rem; padding: 0.25rem 0.6rem; }
+
+/* Друк листа відбору: лише сам лист, без навігації й форм. */
+@media print {
+  body:has(.pick-list) .sidebar,
+  body:has(.pick-list) main > *:not(.pick-list),
+  .pick-list button {
+    display: none !important;
+  }
+  .pick-list {
+    border: none;
+    box-shadow: none;
+  }
+}

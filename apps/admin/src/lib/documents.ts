@@ -1,5 +1,5 @@
 // Документи в адмінці: список, документ із позиціями й поступом, збереження через RPC save_document.
-import type { LineStatus } from '@wms/core';
+import { pickRouteKey, type LineStatus } from '@wms/core';
 import { fetchAll, supabase } from './supabase';
 
 export type DocumentStatus = 'draft' | 'open' | 'done' | 'cancelled';
@@ -13,6 +13,7 @@ export interface DocumentRow {
   number: string;
   note: string;
   external_ref: string | null;
+  created_by: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -59,7 +60,7 @@ export const LINE_STATUS_NAMES: Record<LineStatus, string> = {
   unplanned: 'не в документі',
 };
 
-const DOC_COLUMNS = 'id, type, warehouse_id, status, number, note, external_ref, created_at, updated_at';
+const DOC_COLUMNS = 'id, type, warehouse_id, status, number, note, external_ref, created_by, created_at, updated_at';
 
 /** Документи складу з підсумками поступу (новіші вгорі). */
 export async function loadDocuments(warehouseId: string, type: DocumentType = 'receipt'): Promise<DocumentSummary[]> {
@@ -111,6 +112,7 @@ export async function loadDocument(id: string): Promise<{ doc: DocumentRow; line
 
 export interface SaveDocument {
   id?: string;
+  type?: 'receipt' | 'shipment';
   warehouse_id?: string;
   number?: string;
   note?: string;
@@ -129,4 +131,50 @@ export async function saveDocument(doc: SaveDocument): Promise<{ id: string; num
 export async function setDocumentStatus(id: string, status: 'done' | 'cancelled'): Promise<void> {
   const { error } = await supabase.from('documents').update({ status }).eq('id', id);
   if (error) throw error;
+}
+
+export interface Shortage {
+  product_id: string;
+  missing: number;
+}
+
+/** Сформувати (або перебудувати) лист відбору: резерви за маршрутом, документ стає відкритим. */
+export async function releaseShipment(id: string): Promise<Shortage[]> {
+  const { data, error } = await supabase.rpc('release_shipment', { p_document_id: id });
+  if (error) throw error;
+  return ((data as { shortages?: Shortage[] } | null)?.shortages ?? []) as Shortage[];
+}
+
+export interface PickLine {
+  product_id: string;
+  bin_id: string;
+  bin_code: string;
+  qty: number;
+  route: string;
+}
+
+/** Лист відбору — незібрані резерви документа в порядку обходу складу. */
+export async function loadPickList(documentId: string): Promise<PickLine[]> {
+  const { data, error } = await supabase
+    .from('reservations')
+    .select('product_id, bin_id, qty, bins(code, level, position, racks(code))')
+    .eq('document_id', documentId);
+  if (error) throw error;
+  type Row = { product_id: string; bin_id: string; qty: number; bins: { code: string; level: number | null; position: number | null; racks: { code: string } | null } | null };
+  return ((data ?? []) as unknown as Row[])
+    .map((r) => ({
+      product_id: r.product_id,
+      bin_id: r.bin_id,
+      bin_code: r.bins?.code ?? '?',
+      qty: r.qty,
+      route: pickRouteKey(r.bins?.racks?.code ?? null, r.bins?.level ?? null, r.bins?.position ?? null, r.bins?.code ?? ''),
+    }))
+    .sort((a, b) => (a.route < b.route ? -1 : a.route > b.route ? 1 : 0));
+}
+
+/** Завершити відвантаження: списати відібране із зони відвантаження і закрити документ. */
+export async function completeShipment(id: string): Promise<Array<{ product_id: string; bin_id: string; qty: number }>> {
+  const { data, error } = await supabase.rpc('complete_shipment', { p_document_id: id });
+  if (error) throw error;
+  return ((data as { written_off?: Array<{ product_id: string; bin_id: string; qty: number }> } | null)?.written_off ?? []);
 }

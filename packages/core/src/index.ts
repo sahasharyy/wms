@@ -16,3 +16,4 @@ export * from './access';
 export * from './layout';
 export * from './receipt-labels';
 export * from './putaway';
+export * from './picking';

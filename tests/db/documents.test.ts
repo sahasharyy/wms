@@ -97,7 +97,7 @@ describe('documents', () => {
     expect(await failure(save(db, manager, { ...base, lines: [{ product_id: 'nope' }] }))).toMatch(/WM034/);
     await db.query('update products set is_active = false where id = $1', [p2]);
     expect(await failure(save(db, manager, { ...base, lines: [{ product_id: p2, qty_expected: 1 }] }))).toMatch(/WM039/);
-    expect(await failure(save(db, manager, { ...base, type: 'shipment', lines: [] }))).toMatch(/WM034/);
+    expect(await failure(save(db, manager, { ...base, type: 'transfer', lines: [] }))).toMatch(/WM034/);
     expect(await count()).toBe(0);
   });
 

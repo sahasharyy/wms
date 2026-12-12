@@ -22,6 +22,8 @@ export interface AdminAccess {
   readsAllWarehouses: boolean;
   /** Склади, де можна змінювати лейаут, друкувати етикетки комірок і вести документи. */
   canManageWarehouse(warehouseId: string): boolean;
+  /** Замовлення на відвантаження: також менеджер з продажу (лише чернетки, далі — завідувач). */
+  canCreateShipment(warehouseId: string): boolean;
 }
 
 export function adminAccess(input: AccessInput): AdminAccess {
@@ -36,6 +38,7 @@ export function adminAccess(input: AccessInput): AdminAccess {
     canManageWarehouses: owner,
     readsAllWarehouses: owner || sales,
     canManageWarehouse: (id) => owner || managed.has(id),
+    canCreateShipment: (id) => owner || sales || managed.has(id),
   };
 }
 

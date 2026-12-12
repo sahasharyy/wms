@@ -16,6 +16,7 @@ export interface RackPlace {
   id: UUID;
   x: number;
   y: number;
+  code?: string;
 }
 
 export interface PutawayInput {

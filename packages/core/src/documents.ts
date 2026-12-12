@@ -1,3 +1,4 @@
+import { unsyncedMovements } from './balances';
 import type { OutboxEntry } from './outbox';
 import type { DocumentType, MovementRecord, UUID, ZoneType } from './types';
 
@@ -94,11 +95,7 @@ export function liveDocumentProgress(
   outbox: Iterable<OutboxEntry>,
   zoneTypeOfBin: (binId: UUID) => ZoneType | undefined,
 ): ProductProgress[] {
-  const overlay: MovementRecord[] = [];
-  for (const e of outbox) {
-    if (e.kind !== 'movement') continue;
-    if (e.state === 'pending' || (e.state === 'sent' && (e.server_seq ?? Infinity) > snapshotCursor)) overlay.push(e.record);
-  }
+  const overlay = unsyncedMovements(outbox, snapshotCursor);
   const done = new Map<UUID, number>();
   for (const t of serverDone) done.set(t.product_id, (done.get(t.product_id) ?? 0) + t.qty_done);
   for (const p of documentProgress(doc.id, doc.type, [], overlay, zoneTypeOfBin)) done.set(p.product_id, (done.get(p.product_id) ?? 0) + p.done);
