@@ -19,3 +19,4 @@ export * from './putaway';
 export * from './picking';
 export * from './inventory-flow';
 export * from './reports';
+export * from './unit-flow';

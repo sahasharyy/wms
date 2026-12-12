@@ -598,6 +598,47 @@ try {
     await logout();
   });
 
+  await step('наклейки: товар «у коробці», друк унікальних QR, прийняття й вивантаження з телефона, вікно історії', async () => {
+    await login(stack.users.zav!);
+    await nav('Товари');
+    await page.getByRole('button', { name: 'Новий товар' }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.getByLabel('Артикул (SKU)').fill('E2E-BOX');
+    await dlg.getByLabel('Назва').fill('Фарба в коробках');
+    await dlg.getByLabel('Тип зберігання').selectOption('box');
+    await dlg.getByRole('button', { name: 'Зберегти' }).click();
+    await page.getByRole('link', { name: 'E2E-BOX' }).click();
+    await dlg.getByText('Надруковано й ще не прийнято: 0').waitFor();
+    await dlg.getByLabel('Скільки надрукувати').fill('3');
+    const [dl] = await Promise.all([page.waitForEvent('download'), dlg.getByRole('button', { name: 'Надрукувати наклейки' }).click()]);
+    const pdf = await PDFDocument.load(readFileSync(await dl.path()));
+    expectEq(pdf.getPageCount(), 1, 'сторінок PDF наклейок');
+    await dlg.getByText('Надруковано й ще не прийнято: 3 · на складі: 0').waitFor();
+    await dlg.getByRole('button', { name: 'Закрити' }).click();
+    const labels = q(`select string_agg(u.label, ',' order by u.label) from unit_labels u join products p on p.id = u.product_id where p.sku = 'E2E-BOX' and u.kind = 'box'`).split(',');
+    expectEq(labels.length, 3, 'наклейок у базі');
+
+    // Телефон: перше сканування коробки (перерахували — 12 шт) і полиця; потім вивантаження.
+    const user = stack.users.kom1!;
+    const move = (from: string | null, to: string | null, qty: number, unit: string, reason: string | null = null) => ({
+      id: crypto.randomUUID(), product_id: productId('E2E-BOX'), from_bin_id: binId(from), to_bin_id: binId(to), qty_base: qty, document_id: null,
+      reason, reverses_movement_id: null, user_id: user.id, device_seq: ++e2eDeviceSeq, created_at_device: new Date().toISOString(), unit_code: unit,
+    });
+    const res = await pushBatch([move(null, 'A-01-1-1', 12, labels[0]!), move(null, 'A-01-1-1', 7, labels[1]!), move('A-01-1-1', null, 12, labels[0]!, 'unit_shipped'), move(null, 'A-01-1-1', 5, labels[1]!)], []);
+    expectEq(res.map((r) => r.status).join(','), 'accepted,accepted,accepted,rejected', 'результати пакета');
+    if (!/unit_already_received/.test(res[3]!.error ?? '')) throw new Error(`повторне прийняття: ${res[3]!.error}`);
+    expectEq(q(`select coalesce(sum(qty), 0) from stock_balances where product_id = '${productId('E2E-BOX')}'`), '7', 'залишок E2E-BOX');
+
+    await nav('Надходження і вивантаження');
+    await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K1 · Склад Київ' });
+    await page.getByLabel('Артикул, назва або код наклейки').fill('e2e-box');
+    await page.getByRole('heading', { name: 'Надходження (2)' }).waitFor();
+    await page.getByRole('heading', { name: 'Вивантаження (1)' }).waitFor();
+    await page.getByRole('row', { name: new RegExp(`E2E-BOX.*12 шт.*${labels[0]} \\(коробка\\).*A-01-1-1.*вивантажено.*Комірник 1`) }).waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-history.png`), fullPage: true });
+    await logout();
+  });
+
   await step('власник: новий обліковий запис, скидання пароля, вимкнення', async () => {
     await login(stack.users.owner!);
     await nav('Користувачі');

@@ -1,5 +1,5 @@
 import { balanceKey, type BalanceKey } from './balances';
-import type { BinRow, Change, CountedBinRow, DiscrepancyRow, DocumentLineRow, DocumentRow, DocumentTotalRow, DocumentType, PackUnitRow, ProductRow, ReservationRow, SyncTable, UUID, ZoneType } from './types';
+import type { BinRow, Change, CountedBinRow, DiscrepancyRow, DocumentLineRow, DocumentRow, DocumentTotalRow, DocumentType, PackUnitRow, ProductRow, ReservationRow, SyncTable, UnitLabelRow, UUID, ZoneType } from './types';
 import type { PlacedBin, RackPlace } from './putaway';
 
 /**
@@ -23,7 +23,7 @@ export const replicaRowKey = (table: SyncTable, row: Record<string, any>): strin
       ? `${row.document_id}|${row.product_id}`
       : row.id;
 
-const LABELLED: ReadonlySet<SyncTable> = new Set(['bins', 'racks', 'products', 'pack_units']);
+const LABELLED: ReadonlySet<SyncTable> = new Set(['bins', 'racks', 'products', 'pack_units', 'unit_labels']);
 
 /**
  * Реалізація в пам'яті: для тестів і як основа SQLite-версії, яка тримає
@@ -108,6 +108,9 @@ export class MemoryReplica implements Replica {
 
   binByLabel(label: string): BinRow | undefined {
     return this.byLabel.get(`bins:${label}`) as BinRow | undefined;
+  }
+  unitByLabel(label: string): UnitLabelRow | undefined {
+    return this.byLabel.get(`unit_labels:${label}`) as UnitLabelRow | undefined;
   }
   productByLabel(label: string): ProductRow | undefined {
     return this.byLabel.get(`products:${label}`) as ProductRow | undefined;

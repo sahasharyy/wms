@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import jsQR from 'jsqr';
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, test } from 'vitest';
-import { encodeQr, generateLabel } from '@wms/core';
+import { encodeQr, generateLabel, parseQr } from '@wms/core';
 import {
   MIN_QR_MM,
   RECOMMENDED_BIN_QR_MM,
@@ -48,8 +48,15 @@ function decode(matrix: boolean[][], quiet = 2, px = 4): string | null {
 describe('QR content', () => {
   test('same format as encodeQr in the core, for every kind', () => {
     const kinds = { bin: 'bin', rack: 'rack', product: 'product', pack: 'pack' } as const;
-    for (const item of items) expect(qrContent(item)).toBe(encodeQr(kinds[item.kind], item.label));
+    for (const item of items) if (item.kind !== 'unit') expect(qrContent(item)).toBe(encodeQr(kinds[item.kind], item.label));
     expect(() => qrContent({ ...items[0]!, label: 'IIIIIIII' } as LabelItem)).toThrow();
+  });
+
+  test('унікальна наклейка: QR розбирається ядром у мітку товару й мітку наклейки, і читається з матриці', () => {
+    const item: LabelItem = { kind: 'unit', label: generateLabel(), productLabel: generateLabel(), sku: 'BX', name: 'Цвяхи', unitKind: 'box' };
+    const content = qrContent(item);
+    expect(parseQr(content)).toEqual({ kind: 'unit', product: item.productLabel, label: item.label });
+    expect(decode(qrMatrix(content))).toBe(content);
   });
 
   test('the drawn matrix decodes back to the content (2-module quiet zone)', () => {

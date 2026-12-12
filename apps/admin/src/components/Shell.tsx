@@ -17,6 +17,7 @@ const NAV: Array<{ href: string; title: string; show?: (a: ReturnType<typeof use
   { href: '/inventory/', title: 'Інвентаризація' },
   { href: '/discrepancies/', title: 'Розбіжності' },
   { href: '/rejected/', title: 'Відхилені операції', show: (a) => a.canEditCatalog },
+  { href: '/history/', title: 'Надходження і вивантаження' },
   { href: '/reports/', title: 'Звіти' },
   { href: '/devices/', title: 'Пристрої', show: (a) => a.canEditCatalog },
   { href: '/plan/', title: 'План складу' },

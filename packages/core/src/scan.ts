@@ -1,12 +1,14 @@
 import { parseQr } from './labels';
 import { toBaseQty } from './units';
-import type { BinRow, PackUnitRow, ProductRow, UUID } from './types';
+import type { BinRow, PackUnitRow, ProductRow, UnitLabelRow, UUID } from './types';
 
 export interface ScanLookup {
   binByLabel(label: string): BinRow | undefined;
   productByLabel(label: string): ProductRow | undefined;
   packByLabel(label: string): PackUnitRow | undefined;
   product(id: UUID): ProductRow | undefined;
+  /** Наклейка за міткою (для перерахунку: її кількість іде в рядок товару). */
+  unitByLabel?(label: string): UnitLabelRow | undefined;
 }
 
 export type ScanErrorCode =
@@ -92,6 +94,15 @@ export class ScanSession {
         if (!this.activeBin) return err('scan_bin_first');
         if (this.expectation?.product_id && this.expectation.product_id !== product.id) return err('wrong_product');
         return { type: 'item', bin: this.activeBin, product, pack, qty_base: toBaseQty(1, pack?.factor ?? 1) };
+      }
+
+      case 'unit': {
+        const unit = this.lookup.unitByLabel?.(parsed.label);
+        const product = this.lookup.productByLabel(parsed.product);
+        if (!unit || !product || unit.product_id !== product.id || unit.status !== 'in_stock' || !unit.qty) return err('not_found');
+        if (!this.activeBin) return err('scan_bin_first');
+        if (this.expectation?.product_id && this.expectation.product_id !== product.id) return err('wrong_product');
+        return { type: 'item', bin: this.activeBin, product, pack: null, qty_base: unit.qty };
       }
     }
   }

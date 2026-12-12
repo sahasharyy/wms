@@ -57,6 +57,7 @@ export interface MovementDraft {
   document_id?: UUID | null;
   reason?: string | null;
   reverses_movement_id?: UUID | null;
+  unit_code?: string;
 }
 
 export interface BinCountDraft {
@@ -105,6 +106,7 @@ export class Outbox {
         user_id: this.opts.userId(),
         device_seq: deviceSeq,
         created_at_device: now.toISOString(),
+        ...(draft.unit_code ? { unit_code: draft.unit_code } : {}),
       },
     }));
     return entry.record as MovementRecord;

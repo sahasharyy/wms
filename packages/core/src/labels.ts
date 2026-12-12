@@ -24,7 +24,22 @@ export function encodeQr(kind: LabelKind, label: string): string {
   return `${PREFIX[kind]}:${label}`;
 }
 
-export type ParsedQr = { kind: LabelKind; label: string } | { kind: 'unknown'; raw: string };
+export type ParsedQr =
+  | { kind: LabelKind; label: string }
+  | { kind: 'unit'; product: string; label: string }
+  | { kind: 'unknown'; raw: string };
+
+/** QR унікальної наклейки: мітка товару (щоб телефон знав товар офлайн) і мітка самої наклейки. */
+export function encodeUnitQr(productLabel: string, unitLabel: string): string {
+  if (!isValidLabel(productLabel) || !isValidLabel(unitLabel)) throw new Error(`Invalid label: ${productLabel}/${unitLabel}`);
+  return `U:${productLabel}/${unitLabel}`;
+}
+
+const normalizeLabel = (s: string) =>
+  s
+    .replace(/[\s-]/g, '')
+    .replace(/[IL]/g, '1')
+    .replace(/O/g, '0');
 
 /**
  * Розбирає відсканований або введений вручну код.
@@ -32,12 +47,15 @@ export type ParsedQr = { kind: LabelKind; label: string } | { kind: 'unknown'; r
  */
 export function parseQr(raw: string): ParsedQr {
   const text = raw.trim().toUpperCase();
+  const u = /^U\s*:\s*([0-9A-Z\s-]+)\/([0-9A-Z\s-]+)$/.exec(text);
+  if (u) {
+    const product = normalizeLabel(u[1]!);
+    const label = normalizeLabel(u[2]!);
+    return isValidLabel(product) && isValidLabel(label) ? { kind: 'unit', product, label } : { kind: 'unknown', raw };
+  }
   const m = /^([BRPK])\s*:\s*([0-9A-Z\s-]+)$/.exec(text);
   if (!m) return { kind: 'unknown', raw };
-  const label = m[2]!
-    .replace(/[\s-]/g, '')
-    .replace(/[IL]/g, '1')
-    .replace(/O/g, '0');
+  const label = normalizeLabel(m[2]!);
   if (!isValidLabel(label)) return { kind: 'unknown', raw };
   return { kind: KIND_BY_PREFIX[m[1]!]!, label };
 }

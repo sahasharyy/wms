@@ -85,3 +85,45 @@ export async function loadDevices(): Promise<DeviceRow[]> {
   for (const r of (rejected.data ?? []) as Array<{ device_id: string }>) rej.set(r.device_id, (rej.get(r.device_id) ?? 0) + 1);
   return ((devices.data ?? []) as Array<Omit<DeviceRow, 'users' | 'rejected'>>).map((d) => ({ ...d, users: users.get(d.id) ?? [], rejected: rej.get(d.id) ?? 0 }));
 }
+
+/** Скільки днів показує вікно «Надходження і вивантаження»; сам журнал рухів зберігається назавжди. */
+export const HISTORY_DAYS = 60;
+
+export interface FlowRow extends JournalRow {
+  unit_labels: { label: string; kind: 'piece' | 'box' } | null;
+}
+
+/**
+ * Надходження на склад і вибуття з нього за останні {@link HISTORY_DAYS} днів:
+ * рухи, що перетинають межу складу (ззовні/на інший склад), без переміщень усередині.
+ */
+export async function loadFlows(warehouseId: string): Promise<{ arrivals: FlowRow[]; departures: FlowRow[]; truncated: boolean }> {
+  const since = new Date(Date.now() - HISTORY_DAYS * 86_400_000).toISOString();
+  const rows: FlowRow[] = [];
+  const page = 1000;
+  let truncated = true;
+  for (let f = 0; f < JOURNAL_LIMIT; f += page) {
+    const { data, error } = await supabase
+      .from('movements')
+      .select(
+        'id, product_id, from_bin_id, to_bin_id, from_warehouse_id, to_warehouse_id, qty_base, document_id, reason, user_id, device_id, created_at_device, received_at_server, unit_labels(label, kind)',
+      )
+      .or(`from_warehouse_id.eq.${warehouseId},to_warehouse_id.eq.${warehouseId}`)
+      .gte('created_at_device', since)
+      .order('created_at_device', { ascending: false })
+      .order('server_seq', { ascending: false })
+      .range(f, f + page - 1);
+    if (error) throw error;
+    rows.push(...((data ?? []) as unknown as FlowRow[]));
+    if (!data || data.length < page) {
+      truncated = false;
+      break;
+    }
+  }
+  const crosses = (r: FlowRow) => r.from_warehouse_id !== r.to_warehouse_id;
+  return {
+    arrivals: rows.filter((r) => crosses(r) && r.to_warehouse_id === warehouseId),
+    departures: rows.filter((r) => crosses(r) && r.from_warehouse_id === warehouseId),
+    truncated,
+  };
+}

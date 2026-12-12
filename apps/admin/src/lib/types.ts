@@ -27,6 +27,8 @@ export interface Product {
   label: string;
   external_id: string | null;
   is_active: boolean;
+  /** Поштучно (наклейка на кожну штуку) чи в коробці (наклейка на коробку). */
+  storage_type: 'piece' | 'box';
   pack_units: PackUnit[];
 }
 

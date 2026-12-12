@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Dialog, Field, Notice } from '@/components/ui';
 import { humanError } from '@/lib/errors';
+import { downloadLabelsPdf, loadPrintSettings } from '@/lib/labels-pdf';
+import { createUnitLabels, unitLabelCounts, type UnitLabelCounts } from '@/lib/products';
 import { supabase } from '@/lib/supabase';
 import type { PackUnit, Product } from '@/lib/types';
 
@@ -15,6 +17,7 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
   const [name, setName] = useState(product?.name ?? '');
   const [unit, setUnit] = useState(product?.base_unit ?? 'шт');
   const [ext, setExt] = useState(product?.external_id ?? '');
+  const [storage, setStorage] = useState<'piece' | 'box'>(product?.storage_type ?? 'piece');
   const [packs, setPacks] = useState<PackUnit[]>(product?.pack_units ?? []);
   const [newPack, setNewPack] = useState({ name: '', factor: '' });
   const [busy, setBusy] = useState(false);
@@ -37,7 +40,7 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    const row = { sku: sku.trim(), name: name.trim(), base_unit: unit.trim() || 'шт', external_id: ext.trim() || null };
+    const row = { sku: sku.trim(), name: name.trim(), base_unit: unit.trim() || 'шт', external_id: ext.trim() || null, storage_type: storage };
     const ok = product
       ? await run(() => supabase.from('products').update(row).eq('id', product.id).select('id'))
       : await run(() => supabase.from('products').insert(row).select('id'));
@@ -94,6 +97,16 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
             <input value={ext} onChange={(e) => setExt(e.target.value)} />
           </Field>
         </div>
+        <Field
+          label="Тип зберігання"
+          hint={storage === 'box' ? 'Наклейка на кожну коробку; кількість у коробці вводиться на телефоні при першому скануванні' : 'Наклейка на кожну штуку'}
+        >
+          <select value={storage} onChange={(e) => setStorage(e.target.value as 'piece' | 'box')}>
+            <option value="piece">Поштучно</option>
+            <option value="box">У коробці</option>
+          </select>
+        </Field>
+        {product ? <UnitLabelsPrint product={{ ...product, storage_type: storage }} disabled={busy || storage !== product.storage_type} /> : null}
         {product ? (
           <div className="muted">
             Мітка QR: <span className="mono">P:{product.label}</span>
@@ -102,7 +115,7 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
 
         {product ? (
           <fieldset className="stack" style={{ border: '1px solid var(--line)', borderRadius: 6 }}>
-            <legend>Упаковки</legend>
+            <legend>Упаковки з однаковими етикетками</legend>
             {packs.length === 0 ? <span className="muted">Немає</span> : null}
             {packs.map((u) => (
               <div key={u.id} className="row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
@@ -143,5 +156,58 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/**
+ * Друк унікальних наклейок: кожна — своя мітка. На складі товар з'являється лише після того,
+ * як наклейку відсканують на телефоні в режимі «Прийняття».
+ */
+function UnitLabelsPrint({ product, disabled }: { product: Product; disabled: boolean }) {
+  const [count, setCount] = useState('10');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [stats, setStats] = useState<UnitLabelCounts>();
+  useEffect(() => {
+    unitLabelCounts(product.id).then(setStats, (e) => setError(humanError(e)));
+  }, [product.id]);
+
+  const print = async () => {
+    const n = Number(count);
+    if (!Number.isInteger(n) || n < 1 || n > 1000) return setError('Кількість наклейок — ціле число від 1 до 1000');
+    setBusy(true);
+    setError(undefined);
+    try {
+      const items = await createUnitLabels(product, n);
+      const { sheet, offsetX, offsetY } = loadPrintSettings();
+      await downloadLabelsPdf(items, { sheet, offsetX, offsetY, title: `Наклейки ${product.sku}` }, `наклейки-${product.sku}-${n}.pdf`);
+      setStats(await unitLabelCounts(product.id));
+    } catch (e) {
+      setError(humanError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <fieldset className="stack" style={{ border: '1px solid var(--line)', borderRadius: 6 }}>
+      <legend>Наклейки {product.storage_type === 'box' ? 'на коробки' : 'на штуки'}</legend>
+      {stats ? (
+        <span className="muted">
+          Надруковано й ще не прийнято: {stats.printed} · на складі: {stats.in_stock} · вивантажено: {stats.shipped}
+        </span>
+      ) : null}
+      <div className="row">
+        <Field label="Скільки надрукувати">
+          <input inputMode="numeric" size={6} value={count} onChange={(e) => setCount(e.target.value)} />
+        </Field>
+        <Button type="button" disabled={busy || disabled} onClick={() => void print()}>
+          {busy ? 'Готую PDF…' : 'Надрукувати наклейки'}
+        </Button>
+      </div>
+      {disabled && !busy ? <span className="field-hint">Спершу збережіть зміну типу зберігання.</span> : null}
+      <span className="field-hint">Кожна наклейка унікальна. Товар з’явиться на складі, коли наклейку відсканують на телефоні («Прийняття»: наклейка, потім полиця).</span>
+      {error ? <Notice kind="error">{error}</Notice> : null}
+    </fieldset>
   );
 }

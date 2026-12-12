@@ -41,7 +41,9 @@ export type LabelItem =
   | { kind: 'bin'; label: string; warehouseCode: string; code: string; /** Напр. «Приймання» для службових комірок. */ note?: string }
   | { kind: 'rack'; label: string; warehouseCode: string; code: string }
   | { kind: 'product'; label: string; sku: string; name: string }
-  | { kind: 'pack'; label: string; sku: string; name: string; packName: string; factor: number; baseUnit: string };
+  | { kind: 'pack'; label: string; sku: string; name: string; packName: string; factor: number; baseUnit: string }
+  /** Унікальна наклейка на штуку чи коробку: у QR — мітка товару й мітка наклейки. */
+  | { kind: 'unit'; label: string; productLabel: string; sku: string; name: string; unitKind: 'piece' | 'box' };
 
 export interface LabelFonts {
   regular: Uint8Array;
@@ -60,12 +62,16 @@ export interface LabelsPdfOptions {
   title?: string;
 }
 
-const PREFIX = { bin: 'B', rack: 'R', product: 'P', pack: 'K' } as const;
+const PREFIX = { bin: 'B', rack: 'R', product: 'P', pack: 'K', unit: 'U' } as const;
 const LABEL_RE = /^[0-9A-HJKMNP-TV-Z]{8}$/;
 
 /** Вміст QR — той самий формат, що й encodeQr у packages/core/src/labels.ts. */
 export function qrContent(item: LabelItem): string {
   if (!LABEL_RE.test(item.label)) throw new Error(`Invalid label: ${item.label}`);
+  if (item.kind === 'unit') {
+    if (!LABEL_RE.test(item.productLabel)) throw new Error(`Invalid label: ${item.productLabel}`);
+    return `U:${item.productLabel}/${item.label}`;
+  }
   return `${PREFIX[item.kind]}:${item.label}`;
 }
 
@@ -80,6 +86,8 @@ export function labelText(item: LabelItem): { title: string; subtitle: string } 
     case 'pack':
       // Кількість в упаковці — першою: якщо назва товару не влізе, обрізається вона, а не коефіцієнт.
       return { title: item.sku, subtitle: `${item.packName} ${item.factor} ${item.baseUnit} · ${item.name}` };
+    case 'unit':
+      return { title: item.sku, subtitle: `${item.unitKind === 'box' ? 'Коробка' : 'Штука'} · ${item.name}` };
   }
 }
 

@@ -17,6 +17,8 @@ export interface MovementRecord {
   user_id: UUID;
   device_seq: number;
   created_at_device: string;
+  /** Унікальна наклейка (штука або коробка), якою рухається товар. */
+  unit_code?: string;
 }
 
 /** Перерахунок однієї комірки (push_batch.bin_counts[]). Порожній lines = комірка порожня. */
@@ -61,6 +63,7 @@ export type SyncTable =
   | 'document_totals'
   | 'discrepancies'
   | 'inventory_bin_counts'
+  | 'unit_labels'
   /** Рядок видалено на сервері: row = { table, id }. */
   | 'deleted';
 
@@ -156,6 +159,25 @@ export interface ProductRow {
   base_unit: string;
   label: string;
   is_active: boolean;
+  /** Як зберігається: кожна штука з наклейкою чи коробка з наклейкою. */
+  storage_type?: StorageType;
+}
+
+export type StorageType = 'piece' | 'box';
+export type UnitStatus = 'printed' | 'in_stock' | 'shipped';
+
+/** Унікальна наклейка на штуці чи коробці (стан веде сервер). */
+export interface UnitLabelRow {
+  id: UUID;
+  product_id: UUID;
+  label: string;
+  kind: StorageType;
+  qty: number | null;
+  status: UnitStatus;
+  warehouse_id: UUID | null;
+  bin_id: UUID | null;
+  received_at: string | null;
+  shipped_at: string | null;
 }
 
 export interface PackUnitRow {

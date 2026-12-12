@@ -6,7 +6,7 @@ export async function loadProducts(): Promise<Product[]> {
   return fetchAll<Product>((from, to) =>
     supabase
       .from('products')
-      .select('id, sku, name, base_unit, label, external_id, is_active, pack_units(id, product_id, name, factor, label, is_active)')
+      .select('id, sku, name, base_unit, label, external_id, is_active, storage_type, pack_units(id, product_id, name, factor, label, is_active)')
       .order('sku')
       .range(from, to),
   );
@@ -33,3 +33,25 @@ export function downloadBytes(bytes: Uint8Array, fileName: string, type: string)
 }
 
 export const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+export interface UnitLabelCounts {
+  printed: number;
+  in_stock: number;
+  shipped: number;
+}
+
+/** Нові унікальні наклейки товару (RPC create_unit_labels): мітки для друку. */
+export async function createUnitLabels(product: Product, count: number): Promise<LabelItem[]> {
+  const { data, error } = await supabase.rpc('create_unit_labels', { p_product_id: product.id, p_count: count });
+  if (error) throw error;
+  const res = data as { product_label: string; kind: 'piece' | 'box'; labels: Array<{ label: string }> };
+  return res.labels.map((l) => ({ kind: 'unit' as const, label: l.label, productLabel: res.product_label, sku: product.sku, name: product.name, unitKind: res.kind }));
+}
+
+/** Скільки наклейок товару надруковано, на складі й вивантажено. */
+export async function unitLabelCounts(productId: string): Promise<UnitLabelCounts> {
+  const rows = await fetchAll<{ status: keyof UnitLabelCounts }>((f, t) => supabase.from('unit_labels').select('status').eq('product_id', productId).range(f, t));
+  const out: UnitLabelCounts = { printed: 0, in_stock: 0, shipped: 0 };
+  for (const r of rows) out[r.status]++;
+  return out;
+}

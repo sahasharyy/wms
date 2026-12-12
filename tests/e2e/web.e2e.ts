@@ -95,6 +95,15 @@ await fake.db.exec(`
   insert into document_lines (document_id, line_no, product_id, qty_expected)
   select d.id, 1, p.id, 200 from d, products p where p.sku = 'BLT-M8x40'`);
 
+// Товар «у коробці» з двома надрукованими наклейками: на складі його ще немає.
+const unitSeed = (
+  await fake.db.query<{ product: string; label: string }>(`
+    with p as (insert into products (sku, name, storage_type) values ('PAINT-10', 'Фарба 10 л', 'box') returning id, label)
+    insert into unit_labels (product_id, kind) select p.id, 'box' from p, generate_series(1, 2)
+    returning (select p.label from p) as product, label`)
+).rows;
+const unitQr = (i: number) => `U:${unitSeed[i]!.product}/${unitSeed[i]!.label}`;
+
 // ───────────── браузер ─────────────
 
 const { chromium } = createRequire(import.meta.url)('playwright') as { chromium: { launch(): Promise<any> } }; // Playwright — глобальний, без типів у проєкті
@@ -229,7 +238,7 @@ try {
   });
 
   await step('приймання за документом: прогрес і id документа на сервері', async () => {
-    await page.getByRole('tab', { name: 'Приймання' }).click();
+    await page.getByRole('tab', { name: 'Прийняття' }).click();
     await text('Без документа').click();
     await text('Накладна 77').click();
     await text('ПР-K1-26-00001').waitFor();
@@ -307,6 +316,45 @@ try {
       { code: 'SHP', qty: 30 },
     ]);
     if (got !== want) throw new Error(got);
+  });
+
+  await step('наклейки: прийняття коробки з перерахунком, повтор відхиляється, вивантаження', async () => {
+    const before = (await movements()).length;
+    await page.getByRole('tab', { name: 'Прийняття' }).click();
+    await manual(unitQr(0));
+    await text('Коробка · ' + unitSeed[0]!.label).waitFor();
+    await text('Введіть кількість у коробці, потім скануйте полицю').waitFor();
+    // Полиця до кількості — відмова.
+    await manual('A-01-1-2');
+    await text('Спершу введіть кількість у коробці').waitFor();
+    await page.getByLabel('Кількість у коробці').filter({ visible: true }).fill('24');
+    await page.getByLabel('Кількість у коробці').filter({ visible: true }).press('Enter');
+    await text('Тепер скануйте полицю').waitFor();
+    await manual('A-01-1-2');
+    await text('Прийнято: Фарба 10 л, 24 → A-01-1-2').waitFor();
+    const m = await waitFor('рух наклейки на сервері', movements, (v) => v.length === before + 1);
+    if (JSON.stringify(m.at(-1)) !== JSON.stringify({ product: 'PAINT-10', from: null, to: 'A-01-1-2', qty: 24 })) throw new Error(JSON.stringify(m.at(-1)));
+    // Друге «перше сканування» тієї ж наклейки.
+    await manual(unitQr(0));
+    await text('Ця наклейка вже на складі, комірка A-01-1-2. Для переміщення оберіть «Переміщення»').waitFor();
+    // Друга наклейка ще не прийнята — вивантажити її не можна.
+    await page.getByRole('tab', { name: 'Вивантаження' }).click();
+    await manual(unitQr(1));
+    await text('Цієї наклейки немає на складі: спершу прийміть її').waitFor();
+    await manual(unitQr(0));
+    await text('Кількість: 24 шт').waitFor();
+    await text('Вивантажити 24 шт').click();
+    await text('Вивантажено: Фарба 10 л, 24').waitFor();
+    const u = await waitFor(
+      'наклейка вивантажена на сервері',
+      async () => (await fake.db.query<{ status: string }>(`select status from unit_labels where label = '${unitSeed[0]!.label}'`)).rows[0]!.status,
+      (s) => s === 'shipped',
+    );
+    if (u !== 'shipped') throw new Error(u);
+    const left = await fake.db.query<{ n: number }>(`select coalesce(sum(qty), 0)::int as n from stock_balances s join products p on p.id = s.product_id where p.sku = 'PAINT-10'`);
+    if (left.rows[0]!.n !== 0) throw new Error(`залишок PAINT-10: ${left.rows[0]!.n}`);
+    await manual(unitQr(0));
+    await text('Цю наклейку вже вивантажено').waitFor();
   });
 
   await step('інвентаризація стелажа: сліпий перерахунок, порожня комірка, розбіжності на сервері', async () => {
