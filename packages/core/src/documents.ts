@@ -68,13 +68,16 @@ export function documentProgress(
   return [...ids].map((product_id) => {
     const exp = expected.has(product_id) ? expected.get(product_id)! : null;
     const d = done.get(product_id) ?? 0;
-    let status: LineStatus;
-    if (!expected.has(product_id)) status = 'unplanned';
-    else if (exp === null) status = d > 0 ? 'partial' : 'pending';
-    else if (d === 0) status = 'pending';
-    else if (d < exp) status = 'partial';
-    else if (d === exp) status = 'complete';
-    else status = 'over';
-    return { product_id, expected: exp, done: d, status };
+    return { product_id, expected: exp, done: d, status: lineStatus(expected.has(product_id), exp, d) };
   });
+}
+
+/** Стан позиції документа: та сама шкала на телефоні й в адмінці. */
+export function lineStatus(planned: boolean, expected: number | null, done: number): LineStatus {
+  if (!planned) return 'unplanned';
+  if (expected === null) return done > 0 ? 'partial' : 'pending';
+  if (done === 0) return 'pending';
+  if (done < expected) return 'partial';
+  if (done === expected) return 'complete';
+  return 'over';
 }

@@ -121,3 +121,13 @@ table.grid td.num, table.grid th.num { text-align: right; font-variant-numeric: 
 .issued-actions { display: flex; gap: 0.5rem; }
 .password { font-size: 1.1rem; padding: 0.1rem 0.4rem; background: #fff; border: 1px solid #bfe3cb; border-radius: 4px; color: var(--text); user-select: all; }
 .grid td .btn { white-space: nowrap; }
+
+/* Документи */
+.badge-doc-open, .badge-doc-draft { background: var(--accent-soft); color: var(--accent); }
+.badge-doc-done { background: var(--success-soft); color: var(--success); }
+.badge-doc-cancelled { background: #eef0f3; color: var(--muted); }
+.badge-line-partial { background: var(--warning-soft); color: var(--warning); }
+.badge-line-complete { background: var(--success-soft); color: var(--success); }
+.badge-line-over, .badge-line-unplanned { background: var(--danger-soft); color: var(--danger); }
+input[aria-invalid='true'] { border-color: var(--danger); }
+.page-actions .badge { align-self: center; font-size: 0.85rem; padding: 0.25rem 0.6rem; }

@@ -150,7 +150,7 @@ try {
     await dlg.getByRole('button', { name: 'Додати' }).click();
     await dlg.getByText('Коробка = 10 шт').waitFor();
     await dlg.getByRole('button', { name: 'Закрити' }).click();
-    await page.getByRole('cell', { name: 'Коробка 10' }).waitFor();
+    await page.getByRole('cell', { name: 'Коробка 10', exact: true }).waitFor();
     expectEq(q(`select count(*) from pack_units u join products p on p.id = u.product_id where p.sku = 'E2E-1' and u.factor = 10`), '1', 'упаковка в базі');
   });
 
@@ -306,6 +306,71 @@ try {
     const pdf = await PDFDocument.load(readFileSync(await dl.path()));
     const sheets = Number(text.match(/аркушів: (\d+)/)![1]);
     expectEq(pdf.getPageCount(), sheets, 'сторінок PDF');
+    await logout();
+  });
+
+  await step('приймання: документ з позиціями, етикетки на товар, поступ і завершення', async () => {
+    await login(stack.users.zav!);
+    await nav('Приймання');
+    await page.getByText('Документів приймання ще немає').waitFor();
+    await page.getByRole('link', { name: 'Нове приймання' }).click();
+    await page.getByRole('heading', { name: 'Нове приймання' }).waitFor();
+    await page.getByLabel('Накладна постачальника').fill('ТТН-501');
+    // TAPE-50: коробка 36 шт → 80 = 2 коробки + 8 шт; LAMP-E27 без упаковки, всліпу.
+    await page.getByLabel('Товар для документа').fill('TAPE-50');
+    await page.getByLabel('Кількість нової позиції').fill('80');
+    await page.getByRole('button', { name: 'Додати', exact: true }).click();
+    await page.getByLabel('Товар для документа').fill('LAMP-E27');
+    await page.getByLabel('Товар для документа').press('Enter');
+    await page.getByLabel('Етикеток: TAPE-50 Товар (одиниця)').waitFor();
+    expectEq(await page.getByLabel('Етикеток: TAPE-50 Товар (одиниця)').inputValue(), '8', 'етикеток TAPE-50 поштучно');
+    expectEq(await page.getByLabel(/Етикеток: TAPE-50 Коробка/).inputValue(), '2', 'етикеток TAPE-50 на коробки');
+    expectEq(await page.getByLabel('Етикеток: LAMP-E27 Товар (одиниця)').inputValue(), '1', 'етикеток LAMP-E27');
+    await page.getByRole('button', { name: 'Створити документ' }).click();
+    const year = String(new Date().getFullYear() % 100).padStart(2, '0');
+    await page.getByRole('heading', { name: `Приймання ПР-K1-${year}-00001` }).waitFor();
+    expectEq(
+      q(`select string_agg(p.sku || ':' || coalesce(l.qty_expected::text, 'всліпу'), ',' order by l.line_no) from document_lines l join products p on p.id = l.product_id join documents d on d.id = l.document_id where d.number = 'ПР-K1-${year}-00001' and d.external_ref = 'ТТН-501'`),
+      'TAPE-50:80,LAMP-E27:всліпу',
+      'позиції в базі',
+    );
+
+    await page.getByLabel('Етикеток: LAMP-E27 Товар (одиниця)').fill('3');
+    await page.getByText('13 етикеток').waitFor();
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Етикетки PDF' }).click()]);
+    const pdf = await PDFDocument.load(readFileSync(await dl.path()));
+    const sheets = Number((await page.getByText(/етикеток, аркушів/).innerText()).match(/аркушів: (\d+)/)![1]);
+    expectEq(pdf.getPageCount(), sheets, 'сторінок PDF приймання');
+
+    // Комірник приймає 30 шт TAPE-50 за документом (як телефон, через push_batch).
+    const user = stack.users.kom1!;
+    const docId = q(`select id from documents where number = 'ПР-K1-${year}-00001'`);
+    const res = await fetch(`${stack.url}/rest/v1/rpc/push_batch`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${stack.token(user)}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        p_batch: {
+          device_id: crypto.randomUUID(), device_name: 'e2e', device_clock: new Date().toISOString(), bin_counts: [],
+          movements: [{
+            id: crypto.randomUUID(), product_id: q(`select id from products where sku = 'TAPE-50'`), from_bin_id: null,
+            to_bin_id: q(`select id from bins where code = 'RCV' and warehouse_id = (select id from warehouses where code = 'K1')`), qty_base: 30,
+            document_id: docId, reason: null, reverses_movement_id: null, user_id: user.id, device_seq: 1, created_at_device: new Date().toISOString(),
+          }],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`push_batch ${res.status} ${await res.text()}`);
+    await page.reload();
+    await page.getByRole('row', { name: /TAPE-50.*30.*частково/ }).waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-receipt.png`), fullPage: true });
+
+    await page.getByRole('button', { name: 'Завершити' }).click();
+    await page.getByText('Документ закрито').waitFor();
+    expectEq(q(`select status from documents where id = '${docId}'`), 'done', 'стан документа');
+    if (await page.getByRole('button', { name: 'Зберегти' }).count()) throw new Error('закритий документ можна редагувати');
+    await nav('Приймання');
+    await page.getByLabel('Стан документів').selectOption('done');
+    await page.getByRole('link', { name: `ПР-K1-${year}-00001` }).waitFor();
     await logout();
   });
 
