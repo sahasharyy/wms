@@ -29,16 +29,14 @@ npm ci
 
 ## 3. Ключі (лише публічні)
 
-У двох файлах потрібен URL проєкту й publishable key — той, що починається з `sb_publishable_`, ви його вже давали; знайти можна в Supabase: Project Settings → API Keys. Секретний ключ (`sb_secret_…`) у ці файли не вписувати ніколи.
+Обидва приклади вже містять URL проєкту й publishable key (`sb_publishable_…`): він публічний за задумом, дані охороняє RLS. Досить скопіювати:
 
 ```powershell
 copy apps\mobile\.env.example apps\mobile\.env
 copy apps\admin\.env.example apps\admin\.env.local
-notepad apps\mobile\.env
-notepad apps\admin\.env.local
 ```
 
-URL: `https://hjlottenbucaerfnhpby.supabase.co`. Обидва файли git ігнорує.
+Обидва файли git ігнорує. Секретний ключ (`sb_secret_…`) у них не вписувати ніколи. Для гейту 1 у `apps\mobile\.env` пізніше додається рядок `EXPO_PUBLIC_GATE_TEST=1` (див. GATE-1.md).
 
 ## 4. Запустити Claude Code у папці проєкту
 
