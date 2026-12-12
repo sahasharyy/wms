@@ -1,6 +1,6 @@
 # WMS — правила для Claude Code
 
-Стан роботи й наступні кроки — `docs/HANDOFF.md`; ТЗ — `docs/TZ-WMS.md`; перехід на локальну машину — `docs/LOCAL-START.md`; протокол гейту 1 — `docs/GATE-1.md`.
+Стан роботи й наступні кроки — `docs/HANDOFF.md`; ТЗ — `docs/TZ-WMS.md`; перехід на локальну машину — `docs/LOCAL-START.md`; протокол гейту 1 — `docs/GATE-1.md`; бекапи — `docs/BACKUP.md`; НФВ і здача — `docs/NFR.md`.
 
 ## Git
 

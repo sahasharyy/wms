@@ -111,7 +111,7 @@ export async function startFakeSupabase(port = 54321): Promise<FakeSupabase> {
       );
       return send(res, 200, rows.rows.map((r) => ({ role: r.role, warehouses: { id: r.id, code: r.code, name: r.name } })));
     }
-    const fn = /^\/rest\/v1\/rpc\/(push_batch|pull_changes)$/.exec(path)?.[1];
+    const fn = /^\/rest\/v1\/rpc\/(push_batch|pull_changes|sync_epoch)$/.exec(path)?.[1];
     if (fn) {
       try {
         return send(res, 200, await rpc(db, sub, fn, await body(req)));

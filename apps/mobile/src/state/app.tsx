@@ -159,7 +159,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const report = await client.sync();
       setStatus((s) => ({ ...s, lastError: null, clockWarning: report.clockWarning, needsLogin: false }));
-      if (report.pulled > 0) setReplicaVersion((v) => v + 1);
+      if (report.pulled > 0 || report.epochReset) setReplicaVersion((v) => v + 1);
     } catch (e) {
       if (e instanceof AuthRequiredError) setStatus((s) => ({ ...s, needsLogin: true }));
       else setStatus((s) => ({ ...s, lastError: e instanceof Error ? e.message : String(e) }));

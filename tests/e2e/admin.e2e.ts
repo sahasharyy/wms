@@ -544,7 +544,7 @@ try {
     await page.getByText('Після виявлення рухів цього товару через комірку не було.').waitFor();
     await page.getByLabel(/Обрати A-01-1-1 TAPE-50/).check();
     await page.getByLabel('Примітка до коригування').fill('E2E інвентаризація');
-    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo + 1).padStart(2, '0')}-inventory.png`), fullPage: true });
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-inventory.png`), fullPage: true });
     await page.getByRole('button', { name: 'Затвердити (1)' }).click();
     await page.getByText(/Затверджено: документ коригування .*, рухів 1/).waitFor();
     expectEq(q(`select qty from stock_balances s join bins b on b.id = s.bin_id where b.code = 'A-01-1-1' and s.product_id = '${productId('TAPE-50')}'`), '3', 'облік після коригування');
@@ -563,6 +563,38 @@ try {
     expectEq(rejected.status, 'rejected', 'перерахунок за відвантаженням');
     await nav('Відхилені операції');
     await page.getByRole('row', { name: /Комірник 1.*Перерахунок комірки.*Комірка A-01-1-2, позицій 0.*document_not_found/ }).waitFor();
+    await logout();
+  });
+
+  await step('звіти: залишки, оборот, журнал з Excel; пристрої з неправильним годинником', async () => {
+    const k1 = q(`select id from warehouses where code = 'K1'`);
+    const tape = productId('TAPE-50');
+    const total = q(`select sum(qty) from stock_balances where warehouse_id = '${k1}' and product_id = '${tape}'`);
+    const incoming = q(`select coalesce(sum(qty_base), 0) from movements where product_id = '${tape}' and to_warehouse_id = '${k1}' and from_warehouse_id is distinct from '${k1}'`);
+    const outgoing = q(`select coalesce(sum(qty_base), 0) from movements where product_id = '${tape}' and from_warehouse_id = '${k1}' and to_warehouse_id is distinct from '${k1}'`);
+    await login(stack.users.zav!);
+    await nav('Звіти');
+    await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K1 · Склад Київ' });
+    await page.getByLabel('Артикул або назва').fill('tape-50');
+    await page.getByRole('row', { name: new RegExp(`TAPE-50.*Стрічка.*\\b${total}\\b.*A-01-1-1: 3`) }).waitFor();
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Вивантажити в Excel' }).click();
+    const file = await (await download).path();
+    expectEq(readFileSync(file).subarray(0, 2).toString(), 'PK', 'xlsx');
+
+    await page.getByLabel('Звіт').selectOption('turnover');
+    await page.getByRole('row', { name: new RegExp(`TAPE-50.*Стрічка.*\\b${incoming}\\b.*\\b${outgoing}\\b`) }).waitFor();
+    await page.getByLabel('Звіт').selectOption('journal');
+    await page.getByRole('row', { name: /TAPE-50.*A-01-1-1 → SHP.*ВД-K1-/ }).waitFor();
+    await page.getByRole('row', { name: /TAPE-50.*2.*A-01-1-1 → списано.*КГ-K1-/ }).waitFor();
+    await page.getByRole('row', { name: /TAPE-50.*5.*A-01-1-1 → склад K9.*МП-K1-/ }).waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-reports.png`), fullPage: true });
+
+    // Телефон e2e з годинником, що поспішає на 10 хвилин.
+    q(`update devices set last_clock_skew_ms = 600000 where id = '${e2eDevice}'`);
+    await nav('Пристрої');
+    await page.getByText('Неправильний час на 1 пристрої: e2e.').waitFor();
+    await page.getByRole('row', { name: /e2e.*поспішає на 10 хв.*Комірник 1.*1/ }).waitFor();
     await logout();
   });
 

@@ -18,3 +18,4 @@ export * from './receipt-labels';
 export * from './putaway';
 export * from './picking';
 export * from './inventory-flow';
+export * from './reports';

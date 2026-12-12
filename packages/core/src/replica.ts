@@ -9,6 +9,11 @@ import type { PlacedBin, RackPlace } from './putaway';
 export interface Replica {
   cursor(): Promise<number>;
   applyChanges(changes: Change[], cursor: number, serverTime: string): Promise<void>;
+  /** Епоха сервера, від якої взято копію (див. SyncClient). */
+  epoch?(): Promise<string | null>;
+  setEpoch?(epoch: string): Promise<void>;
+  /** Стерти копію і почати з курсора 0. */
+  reset?(): Promise<void>;
 }
 
 export const replicaRowKey = (table: SyncTable, row: Record<string, any>): string =>
@@ -28,7 +33,18 @@ export class MemoryReplica implements Replica {
   protected tables = new Map<SyncTable, Map<string, Record<string, any>>>();
   protected byLabel = new Map<string, Record<string, any>>();
   protected _cursor = 0;
+  protected _epoch: string | null = null;
   lastSyncAt: string | null = null;
+
+  async epoch(): Promise<string | null> {
+    return this._epoch;
+  }
+  async setEpoch(epoch: string): Promise<void> {
+    this._epoch = epoch;
+  }
+  async reset(): Promise<void> {
+    this.clearMemory();
+  }
 
   async cursor(): Promise<number> {
     return this._cursor;

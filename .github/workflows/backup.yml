@@ -1,0 +1,66 @@
+# Щоденна резервна копія живої бази (ТЗ: щодня, зберігання ≥ 30 днів).
+# Секрети репозиторію (Settings → Secrets and variables → Actions):
+#   SUPABASE_DB_URL   — рядок підключення «Session pooler» з Supabase (Connect → Session pooler), з паролем бази;
+#   BACKUP_PASSPHRASE — пароль шифрування копій; зберігати окремо від GitHub (без нього копію не відкрити).
+# Копія — зашифрований артефакт запуску, зберігається 35 днів. Відновлення — docs/BACKUP.md.
+name: backup
+
+on:
+  schedule:
+    - cron: '17 1 * * *' # 01:17 UTC щодня
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Секрети на місці
+        id: check
+        env:
+          DB: ${{ secrets.SUPABASE_DB_URL }}
+          PASS: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$DB" ] || [ -z "$PASS" ]; then
+            echo "::warning::SUPABASE_DB_URL або BACKUP_PASSPHRASE не задано — копію не зроблено (docs/BACKUP.md)"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+
+      # pg_dump має бути не старішим за сервер (Supabase — PostgreSQL 17).
+      - name: Клієнт PostgreSQL 17
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -q postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Копія
+        if: steps.check.outputs.ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          pg_dump --version
+          scripts/backup-db.sh "$RUNNER_TEMP/backup"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.check.outputs.ready == 'true'
+        with:
+          name: wms-backup-${{ github.run_id }}
+          path: ${{ runner.temp }}/backup/*.tar.gpg
+          retention-days: 35
+          if-no-files-found: error

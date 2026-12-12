@@ -34,4 +34,5 @@ export const supabaseTransport: SyncTransport = {
   push: (batch: PushBatch) => call<PushResponse>('push_batch', { p_batch: batch }),
   pull: (warehouseId, since, limit) =>
     call<PullResponse>('pull_changes', { p_warehouse_id: warehouseId, p_since: since, p_limit: limit }),
+  epoch: () => call<string>('sync_epoch', {}),
 };

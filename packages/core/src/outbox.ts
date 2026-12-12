@@ -164,6 +164,13 @@ export class Outbox {
     await this.storage.update(changed);
   }
 
+  /** Після відновлення сервера з копії: прийняті записи ще раз у чергу (сервер ідемпотентний). */
+  async requeueSent(): Promise<number> {
+    const sent = (await this.storage.list()).filter((e) => e.state === 'sent');
+    await this.storage.update(sent.map(({ server_seq: _seq, ...e }) => ({ ...e, state: 'pending' }) as OutboxEntry));
+    return sent.length;
+  }
+
   /** Прибрати прийняті записи, які вже враховано у знімку з сервера (server_seq ≤ курсор). */
   async prune(cursor: number): Promise<number> {
     const ids = (await this.storage.list())

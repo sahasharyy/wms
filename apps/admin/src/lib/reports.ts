@@ -1,0 +1,87 @@
+// Дані для звітів і списку пристроїв. Права — RLS: кожен бачить лише свої склади.
+import type { StockRow } from '@wms/core';
+import { fetchAll, supabase } from './supabase';
+
+export async function loadStock(warehouseId: string): Promise<StockRow[]> {
+  return fetchAll<StockRow>((f, t) =>
+    supabase.from('stock_available').select('product_id, bin_id, qty, reserved').eq('warehouse_id', warehouseId).neq('qty', 0).range(f, t),
+  );
+}
+
+export interface JournalRow {
+  id: string;
+  product_id: string;
+  from_bin_id: string | null;
+  to_bin_id: string | null;
+  from_warehouse_id: string | null;
+  to_warehouse_id: string | null;
+  qty_base: number;
+  document_id: string | null;
+  reason: string | null;
+  user_id: string;
+  device_id: string;
+  created_at_device: string;
+  received_at_server: string;
+}
+
+/** Межа, після якої журнал обрізається: звіт за дуже довгий період треба звузити. */
+export const JOURNAL_LIMIT = 20_000;
+
+/** Рухи складу (з нього або на нього) за період часу пристрою [from, to). */
+export async function loadJournal(warehouseId: string, from: string, to: string): Promise<{ rows: JournalRow[]; truncated: boolean }> {
+  const rows: JournalRow[] = [];
+  const page = 1000;
+  for (let f = 0; f < JOURNAL_LIMIT; f += page) {
+    const { data, error } = await supabase
+      .from('movements')
+      .select('id, product_id, from_bin_id, to_bin_id, from_warehouse_id, to_warehouse_id, qty_base, document_id, reason, user_id, device_id, created_at_device, received_at_server')
+      .or(`from_warehouse_id.eq.${warehouseId},to_warehouse_id.eq.${warehouseId}`)
+      .gte('created_at_device', from)
+      .lt('created_at_device', to)
+      .order('created_at_device')
+      .order('server_seq')
+      .range(f, f + page - 1);
+    if (error) throw error;
+    rows.push(...((data ?? []) as JournalRow[]));
+    if (!data || data.length < page) return { rows, truncated: false };
+  }
+  return { rows, truncated: true };
+}
+
+/** Номери документів за id (для журналу). */
+export async function loadDocumentNumbers(ids: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await supabase.from('documents').select('id, number').in('id', ids.slice(i, i + 100));
+    if (error) throw error;
+    for (const d of (data ?? []) as Array<{ id: string; number: string }>) out.set(d.id, d.number);
+  }
+  return out;
+}
+
+export interface DeviceRow {
+  id: string;
+  name: string;
+  last_seen_at: string | null;
+  last_clock_skew_ms: number | null;
+  users: string[];
+  rejected: number;
+}
+
+export async function loadDevices(): Promise<DeviceRow[]> {
+  const [devices, links, people, rejected] = await Promise.all([
+    supabase.from('devices').select('id, name, last_seen_at, last_clock_skew_ms').order('last_seen_at', { ascending: false, nullsFirst: false }),
+    supabase.from('device_users').select('device_id, user_id'),
+    supabase.from('profiles').select('user_id, full_name'),
+    supabase.from('rejected_records').select('device_id'),
+  ]);
+  for (const r of [devices, links, people, rejected]) if (r.error) throw r.error;
+  const names = new Map(((people.data ?? []) as Array<{ user_id: string; full_name: string }>).map((p) => [p.user_id, p.full_name]));
+  const users = new Map<string, string[]>();
+  for (const l of (links.data ?? []) as Array<{ device_id: string; user_id: string }>) {
+    users.set(l.device_id, [...(users.get(l.device_id) ?? []), names.get(l.user_id) || l.user_id.slice(0, 8)]);
+  }
+  const rej = new Map<string, number>();
+  for (const r of (rejected.data ?? []) as Array<{ device_id: string }>) rej.set(r.device_id, (rej.get(r.device_id) ?? 0) + 1);
+  return ((devices.data ?? []) as Array<Omit<DeviceRow, 'users' | 'rejected'>>).map((d) => ({ ...d, users: users.get(d.id) ?? [], rejected: rej.get(d.id) ?? 0 }));
+}
