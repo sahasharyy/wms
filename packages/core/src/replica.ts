@@ -1,5 +1,6 @@
 import { balanceKey, type BalanceKey } from './balances';
 import type { BinRow, Change, DocumentLineRow, DocumentRow, DocumentTotalRow, DocumentType, PackUnitRow, ProductRow, ReservationRow, SyncTable, UUID, ZoneType } from './types';
+import type { PlacedBin, RackPlace } from './putaway';
 
 /**
  * Локальна копія даних складу на телефоні. На пристрої — SQLite;
@@ -107,6 +108,16 @@ export class MemoryReplica implements Replica {
   zoneTypeOfBin(binId: UUID): ZoneType | undefined {
     const bin = this.bin(binId);
     return bin ? this.get<{ type: ZoneType }>('zones', bin.zone_id)?.type : undefined;
+  }
+  /** Усі комірки складу з розташуванням (рівень, позиція). */
+  binsOf(warehouseId: UUID): PlacedBin[] {
+    return this.rows<PlacedBin>('bins').filter((b) => b.warehouse_id === warehouseId);
+  }
+  racksOf(warehouseId: UUID): Map<UUID, RackPlace> {
+    return new Map(this.rows<RackPlace & { warehouse_id: UUID }>('racks').filter((r) => r.warehouse_id === warehouseId).map((r) => [r.id, r]));
+  }
+  zoneType(zoneId: UUID): ZoneType | undefined {
+    return this.get<{ type: ZoneType }>('zones', zoneId)?.type;
   }
   packsOf(productId: UUID): PackUnitRow[] {
     return this.rows<PackUnitRow>('pack_units').filter((p) => p.product_id === productId && p.is_active);

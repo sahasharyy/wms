@@ -15,3 +15,4 @@ export * from './product-import';
 export * from './access';
 export * from './layout';
 export * from './receipt-labels';
+export * from './putaway';

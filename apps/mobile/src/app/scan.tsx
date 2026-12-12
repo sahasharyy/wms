@@ -87,6 +87,7 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
   const flashBg = flash === 'ok' ? colors.okBg : flash === 'error' ? colors.errorBg : colors.bg;
   const cardBook = mode === 'move' && step.card && step.bin ? flow.bookQty(step.card.product.id, step.bin.id) : null;
   const wholeLines = step.wholeBin ? flow.wholeBinLines() : [];
+  const hints = mode === 'move' ? flow.putawayHints() : null;
 
   return (
     <SafeAreaView style={[s.screen, { backgroundColor: flashBg }]} edges={['top', 'bottom']}>
@@ -153,6 +154,22 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
                   За обліком у комірці: {qtyText(step.card.product, Math.max(cardBook ?? 0, 0))}
                 </Text>
                 <QtyEditor qty={step.card.qty} onChange={(n) => flow.setQty(n)} caption={qtyText(step.card.product, step.card.qty)} />
+                {hints && (
+                  <View style={s.hints}>
+                    <Text style={s.label}>Куди покласти (підказка)</Text>
+                    {hints.withProduct.map((x) => (
+                      <Text key={x.bin.id} style={s.line}>
+                        {x.bin.code} — уже є {qtyText(step.card!.product, x.qty)}
+                      </Text>
+                    ))}
+                    {hints.emptyNearby.map((b) => (
+                      <Text key={b.id} style={s.line}>
+                        {b.code} — порожня{hints.withProduct.length > 0 ? ', поруч' : ''}
+                      </Text>
+                    ))}
+                    {hints.withProduct.length === 0 && hints.emptyNearby.length === 0 && <Text style={s.muted}>Порожніх комірок у зоні зберігання немає</Text>}
+                  </View>
+                )}
               </>
             )}
             {step.wholeBin && step.bin && (
@@ -391,6 +408,7 @@ const s = StyleSheet.create({
     fontWeight: '700',
   },
   docList: { gap: 6 },
+  hints: { gap: 2, paddingTop: 4 },
   docItem: { padding: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
   docItemActive: { borderColor: colors.primary, borderWidth: 2 },
   footer: { flexDirection: 'row', gap: 8, padding: 12, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.card },

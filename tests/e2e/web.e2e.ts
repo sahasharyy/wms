@@ -197,6 +197,9 @@ try {
     await text('Джерело: RCV').waitFor();
     await manual('BLT-M8x40');
     await text('За обліком у комірці: 2 × Коробка + 5 шт (205 шт)').waitFor();
+    // Товар із зони приймання: підказка, куди класти (товару ще ніде немає — порожні комірки, нижні рівні першими).
+    await text('Куди покласти (підказка)').waitFor();
+    await text('A-01-1-1 — порожня').waitFor();
     await page.getByLabel('Кількість').fill('120');
     await page.getByLabel('Кількість').press('Enter');
     await manual('A-01-1-1');

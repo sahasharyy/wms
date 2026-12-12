@@ -345,6 +345,27 @@ describe('move', () => {
   });
 });
 
+describe('putaway hints', () => {
+  test('only while moving a product out of the receiving zone', async () => {
+    await h.flow.setMode('move');
+    await h.flow.scan(qr.bin('a1'));
+    await h.flow.scan(qr.product('bolt'));
+    expect(h.flow.putawayHints()).toBeNull();
+    h.flow.cancelCard();
+    h.balances.set(balanceKey('bolt', 'rcv'), 50);
+    await h.flow.scan(qr.bin('rcv'));
+    expect(h.flow.putawayHints()).toBeNull(); // ще без товару
+    await h.flow.scan(qr.product('bolt'));
+    const hints = h.flow.putawayHints()!;
+    expect(hints.withProduct.map((x) => [x.bin.id, x.qty])).toEqual([
+      ['a1', 30],
+      ['a2', 7],
+    ]);
+    // Неактивна, чужого складу й зони приймання — не пропонуються; інших порожніх у сховищі немає.
+    expect(hints.emptyNearby).toEqual([]);
+  });
+});
+
 describe('mode switching', () => {
   test('an unsaved card asks before switching; "no" keeps everything', async () => {
     await h.flow.scan(qr.bin('rcv'));

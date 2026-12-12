@@ -1,6 +1,7 @@
 import { balanceKey, binContents, productLocations, type BalanceKey } from './balances';
 import { encodeQr, parseQr } from './labels';
 import type { MovementDraft } from './outbox';
+import { putawayHints, type PlacedBin, type PutawayHints, type RackPlace } from './putaway';
 import { ScanSession, type ScanLookup } from './scan';
 import type { BinRow, DocumentLineRow, DocumentRow, PackUnitRow, ProductRow, UUID, ZoneType } from './types';
 import { formatQty } from './units';
@@ -20,6 +21,9 @@ export interface FlowLookup extends ScanLookup {
   packsOf(productId: UUID): PackUnitRow[];
   findByText(text: string, warehouseId: UUID): { bin?: BinRow; product?: ProductRow };
   documentLines(documentId: UUID): DocumentLineRow[];
+  binsOf(warehouseId: UUID): PlacedBin[];
+  racksOf(warehouseId: UUID): ReadonlyMap<UUID, RackPlace>;
+  zoneType(zoneId: UUID): ZoneType | undefined;
 }
 
 export interface FlowPorts {
@@ -106,6 +110,20 @@ export class ScanFlow {
 
   bookQty(productId: UUID, binId: UUID): number {
     return this.ports.balances().get(balanceKey(productId, binId)) ?? 0;
+  }
+
+  /** Розміщення: товар узято із зони приймання — куди його покласти (лише підказка). */
+  putawayHints(): PutawayHints | null {
+    const { mode, bin, card } = this._state;
+    if (mode !== 'move' || !bin || !card || this.lookup.zoneTypeOfBin(bin.id) !== 'receiving') return null;
+    return putawayHints({
+      productId: card.product.id,
+      warehouseId: this.warehouseId,
+      bins: this.lookup.binsOf(this.warehouseId),
+      racks: this.lookup.racksOf(this.warehouseId),
+      zoneTypeOf: (z) => this.lookup.zoneType(z),
+      balances: this.ports.balances(),
+    });
   }
 
   /** Позиції «всього вмісту» джерела: лише додатні залишки. */
