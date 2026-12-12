@@ -8,6 +8,7 @@ import {
   localBalances,
   uuidv7,
   type BalanceKey,
+  type BinCountDraft,
   type MovementDraft,
   type OutboxEntry,
   type UUID,
@@ -60,6 +61,7 @@ interface Ctx {
   chooseWarehouse(w: LocalWarehouse): Promise<void>;
   syncNow(): Promise<void>;
   record(drafts: MovementDraft[]): Promise<void>;
+  recordCount(draft: BinCountDraft): Promise<void>;
   dismissRejected(id: UUID): Promise<void>;
 }
 
@@ -292,6 +294,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [core, refreshQueue, scheduleSync],
   );
 
+  const recordCount = useCallback(
+    async (draft: BinCountDraft) => {
+      if (!core) throw new Error('Локальна база ще не відкрита');
+      await core.outbox.recordBinCount(draft);
+      await refreshQueue();
+      scheduleSync();
+    },
+    [core, refreshQueue, scheduleSync],
+  );
+
   const dismissRejected = useCallback(
     async (id: UUID) => {
       if (!core) return;
@@ -323,6 +335,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     chooseWarehouse,
     syncNow,
     record,
+    recordCount,
     dismissRejected,
   };
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;

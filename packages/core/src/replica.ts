@@ -1,5 +1,5 @@
 import { balanceKey, type BalanceKey } from './balances';
-import type { BinRow, Change, DocumentLineRow, DocumentRow, DocumentTotalRow, DocumentType, PackUnitRow, ProductRow, ReservationRow, SyncTable, UUID, ZoneType } from './types';
+import type { BinRow, Change, CountedBinRow, DiscrepancyRow, DocumentLineRow, DocumentRow, DocumentTotalRow, DocumentType, PackUnitRow, ProductRow, ReservationRow, SyncTable, UUID, ZoneType } from './types';
 import type { PlacedBin, RackPlace } from './putaway';
 
 /**
@@ -138,6 +138,12 @@ export class MemoryReplica implements Replica {
   }
   documentTotals(documentId: UUID): DocumentTotalRow[] {
     return this.rows<DocumentTotalRow>('document_totals').filter((t) => t.document_id === documentId);
+  }
+  discrepancies(): DiscrepancyRow[] {
+    return this.rows<DiscrepancyRow>('discrepancies');
+  }
+  countedBins(documentId: UUID): CountedBinRow[] {
+    return this.rows<CountedBinRow>('inventory_bin_counts').filter((c) => c.document_id === documentId);
   }
   /** Усі резерви в репліці (лише відкритих документів: закриття знімає їх на сервері). */
   reservations(): ReservationRow[] {

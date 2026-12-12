@@ -119,31 +119,46 @@ async function planPoint(xm: number, ym: number) {
 /** Рухи від комірника kom1, як їх відправляє телефон (push_batch). */
 let e2eDeviceSeq = 0;
 const e2eDevice = crypto.randomUUID();
-async function pushMoves(moves: Array<{ sku: string; from: string | null; to: string | null; qty: number; doc?: string }>) {
+/** Комірка — «КОД» на K1 або «СКЛАД/КОД». */
+function binId(code: string | null) {
+  if (!code) return null;
+  const [wh, c] = code.includes('/') ? code.split('/') : ['K1', code];
+  return q(`select id from bins where code = '${c}' and warehouse_id = (select id from warehouses where code = '${wh}')`);
+}
+const productId = (sku: string) => q(`select id from products where sku = '${sku}'`);
+
+/** Пакет від комірника kom1, як його відправляє телефон (push_batch); повертає результати записів. */
+async function pushBatch(movements: unknown[], binCounts: unknown[]): Promise<Array<{ status: string; error?: string }>> {
   const user = stack.users.kom1!;
-  // Комірка — «КОД» на K1 або «СКЛАД/КОД».
-  const bin = (code: string | null) => {
-    if (!code) return null;
-    const [wh, c] = code.includes('/') ? code.split('/') : ['K1', code];
-    return q(`select id from bins where code = '${c}' and warehouse_id = (select id from warehouses where code = '${wh}')`);
-  };
   const res = await fetch(`${stack.url}/rest/v1/rpc/push_batch`, {
     method: 'POST',
     headers: { authorization: `Bearer ${stack.token(user)}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      p_batch: {
-        device_id: e2eDevice, device_name: 'e2e', device_clock: new Date().toISOString(), bin_counts: [],
-        movements: moves.map((m) => ({
-          id: crypto.randomUUID(), product_id: q(`select id from products where sku = '${m.sku}'`), from_bin_id: bin(m.from), to_bin_id: bin(m.to),
-          qty_base: m.qty, document_id: m.doc ?? null, reason: null, reverses_movement_id: null, user_id: user.id,
-          device_seq: ++e2eDeviceSeq, created_at_device: new Date().toISOString(),
-        })),
-      },
-    }),
+    body: JSON.stringify({ p_batch: { device_id: e2eDevice, device_name: 'e2e', device_clock: new Date().toISOString(), movements, bin_counts: binCounts } }),
   });
   if (!res.ok) throw new Error(`push_batch ${res.status} ${await res.text()}`);
-  const body = (await res.json()) as { results: Array<{ status: string }> };
-  if (body.results.some((r) => r.status === 'rejected')) throw new Error(JSON.stringify(body));
+  return ((await res.json()) as { results: Array<{ status: string; error?: string }> }).results;
+}
+
+async function pushMoves(moves: Array<{ sku: string; from: string | null; to: string | null; qty: number; doc?: string }>) {
+  const user = stack.users.kom1!;
+  const results = await pushBatch(
+    moves.map((m) => ({
+      id: crypto.randomUUID(), product_id: productId(m.sku), from_bin_id: binId(m.from), to_bin_id: binId(m.to),
+      qty_base: m.qty, document_id: m.doc ?? null, reason: null, reverses_movement_id: null, user_id: user.id,
+      device_seq: ++e2eDeviceSeq, created_at_device: new Date().toISOString(),
+    })),
+    [],
+  );
+  if (results.some((r) => r.status === 'rejected')) throw new Error(JSON.stringify(results));
+}
+
+/** Перерахунок комірки з телефона kom1. */
+async function pushCount(doc: string, bin: string, lines: Array<[string, number]>) {
+  const [r] = await pushBatch([], [
+    { id: crypto.randomUUID(), document_id: doc, bin_id: binId(bin), user_id: stack.users.kom1!.id, device_seq: ++e2eDeviceSeq,
+      counted_at_device: new Date().toISOString(), lines: lines.map(([sku, qty]) => ({ product_id: productId(sku), qty })) },
+  ]);
+  return r!;
 }
 
 try {
@@ -497,6 +512,57 @@ try {
     await page.getByRole('heading', { name: 'В дорозі' }).waitFor();
     await page.getByRole('row', { name: new RegExp(`${number}.*K1 → K9.*TAPE-50.*5.*3.*2`) }).waitFor();
     if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-transfers.png`), fullPage: true });
+    await logout();
+  });
+
+  await step('інвентаризація за артикулом: перерахунок, розбіжність, затвердження коригуванням; відхилені операції', async () => {
+    // TAPE-50 в A-01-1-1 за обліком 5 (30 − 20 відібрано − 5 відправлено на K9).
+    expectEq(q(`select qty from stock_balances s join bins b on b.id = s.bin_id where b.code = 'A-01-1-1' and s.product_id = '${productId('TAPE-50')}'`), '5', 'облік до інвентаризації');
+    await login(stack.users.zav!);
+    await nav('Інвентаризація');
+    await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K1 · Склад Київ' });
+    await page.getByText('Завдань інвентаризації ще немає').waitFor();
+    await page.getByRole('button', { name: 'Нова інвентаризація' }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.getByLabel('Що перераховувати').selectOption('products');
+    await dlg.getByLabel('Артикули').fill('TAPE-50, NOPE-1');
+    await dlg.getByRole('button', { name: 'Створити' }).click();
+    await dlg.getByText('Невідомі артикули: NOPE-1').waitFor();
+    await dlg.getByLabel('Артикули').fill('TAPE-50');
+    await dlg.getByRole('button', { name: 'Створити' }).click();
+    await page.getByRole('heading', { name: /Розбіжності · ІН-/ }).waitFor();
+    const docId = q(`select id from documents where type = 'inventory'`);
+    const number = q(`select number from documents where id = '${docId}'`);
+    await page.getByRole('row', { name: new RegExp(`${number}.*Відкритий.*Артикули: TAPE-50`) }).waitFor();
+
+    // Комірник перераховує: 3 замість 5.
+    expectEq((await pushCount(docId, 'A-01-1-1', [['TAPE-50', 3]])).status, 'accepted', 'перерахунок прийнято');
+    await page.reload();
+    await page.getByRole('button', { name: number }).click();
+    await page.getByRole('row', { name: /A-01-1-1.*TAPE-50.*5.*3.*-2.*Інвентаризація.*Відкрита/ }).waitFor();
+    await page.getByRole('button', { name: 'Рухи після' }).click();
+    await page.getByText('Після виявлення рухів цього товару через комірку не було.').waitFor();
+    await page.getByLabel(/Обрати A-01-1-1 TAPE-50/).check();
+    await page.getByLabel('Примітка до коригування').fill('E2E інвентаризація');
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo + 1).padStart(2, '0')}-inventory.png`), fullPage: true });
+    await page.getByRole('button', { name: 'Затвердити (1)' }).click();
+    await page.getByText(/Затверджено: документ коригування .*, рухів 1/).waitFor();
+    expectEq(q(`select qty from stock_balances s join bins b on b.id = s.bin_id where b.code = 'A-01-1-1' and s.product_id = '${productId('TAPE-50')}'`), '3', 'облік після коригування');
+    expectEq(q(`select status || ':' || note from documents where type = 'adjustment'`), 'done:E2E інвентаризація', 'документ коригування');
+    expectEq(q(`select count(*) from stock_balance_mismatches()`), '0', 'журнал і залишки');
+    await page.getByRole('row', { name: /A-01-1-1.*TAPE-50.*Затверджена/ }).waitFor();
+
+    await page.getByRole('button', { name: 'Завершити' }).click();
+    await page.getByRole('row', { name: new RegExp(`${number}.*Завершений`) }).waitFor();
+    await nav('Розбіжності');
+    await page.getByText('Розбіжностей немає.').waitFor();
+
+    // Перерахунок за чужим документом сервер відхиляє — він з’являється у «Відхилених операціях».
+    const shipment = q(`select id from documents where type = 'shipment'`);
+    const rejected = await pushCount(shipment, 'A-01-1-2', []);
+    expectEq(rejected.status, 'rejected', 'перерахунок за відвантаженням');
+    await nav('Відхилені операції');
+    await page.getByRole('row', { name: /Комірник 1.*Перерахунок комірки.*Комірка A-01-1-2, позицій 0.*document_not_found/ }).waitFor();
     await logout();
   });
 

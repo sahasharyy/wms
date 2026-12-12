@@ -59,6 +59,8 @@ export type SyncTable =
   | 'document_lines'
   | 'reservations'
   | 'document_totals'
+  | 'discrepancies'
+  | 'inventory_bin_counts'
   /** Рядок видалено на сервері: row = { table, id }. */
   | 'deleted';
 
@@ -85,6 +87,9 @@ export interface DocumentRow {
   note: string;
   external_ref: string | null;
   created_at: string;
+  /** Інвентаризація: обсяг — зона або стелаж (обидва порожні — увесь склад). */
+  scope_zone_id?: UUID | null;
+  scope_rack_id?: UUID | null;
 }
 
 export interface DocumentLineRow {
@@ -101,6 +106,29 @@ export interface DocumentTotalRow {
   document_id: UUID;
   product_id: UUID;
   qty_done: number;
+}
+
+export type DiscrepancyStatus = 'open' | 'recount' | 'approved' | 'rejected';
+
+export interface DiscrepancyRow {
+  id: UUID;
+  warehouse_id: UUID;
+  product_id: UUID;
+  bin_id: UUID;
+  expected: number;
+  actual: number | null;
+  cause: 'negative_balance' | 'short_pick' | 'inventory';
+  status: DiscrepancyStatus;
+  document_id: UUID | null;
+  resolved_at: string | null;
+}
+
+/** Перерахунок комірки, прийнятий сервером (без позицій: телефону досить знати, що комірку пораховано). */
+export interface CountedBinRow {
+  id: UUID;
+  document_id: UUID;
+  bin_id: UUID;
+  counted_at_device: string;
 }
 
 export interface ReservationRow {

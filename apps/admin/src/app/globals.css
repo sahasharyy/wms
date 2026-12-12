@@ -144,3 +144,10 @@ input[aria-invalid='true'] { border-color: var(--danger); }
     box-shadow: none;
   }
 }
+
+/* Інвентаризація й розбіжності */
+button.link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; }
+.badge-disc-open { background: var(--danger-soft); color: var(--danger); }
+.badge-disc-recount { background: var(--warning-soft); color: var(--warning); }
+.badge-disc-approved { background: var(--success-soft); color: var(--success); }
+ul.moves { margin: 0; padding-left: 1.2rem; font-size: 0.9rem; }

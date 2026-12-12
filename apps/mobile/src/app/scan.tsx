@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Redirect, router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ScanFlow, balanceKey, documentFitsMode, liveDocumentProgress, unsyncedMovements, type DocumentRow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
 import type { SqliteReplica } from '@wms/local-db';
 import { Scanner } from '../components/Scanner';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
+import { confirmDialog } from '../lib/confirm';
 import { useScanFeedback } from '../lib/feedback';
 import { useApp } from '../state/app';
 
@@ -17,19 +18,6 @@ const MODES: Array<{ key: FlowMode; title: string }> = [
 ];
 
 const FLASH_MS = 500;
-
-const confirmDialog = (title: string, message: string, ok: string) =>
-  new Promise<boolean>((resolve) => {
-    Alert.alert(
-      title,
-      message,
-      [
-        { text: 'Скасувати', style: 'cancel', onPress: () => resolve(false) },
-        { text: ok, onPress: () => resolve(true) },
-      ],
-      { cancelable: true, onDismiss: () => resolve(false) },
-    );
-  });
 
 export default function ScanScreen() {
   const { user, warehouse, replica } = useApp();
@@ -235,6 +223,7 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
           variant="secondary"
           onPress={() => router.push('/queue')}
         />
+        <BigButton style={s.footerBtn} title="Інвентаризація" variant="secondary" onPress={() => router.push('/inventory')} />
         <BigButton style={s.footerBtn} title={`Склад ${warehouseCode}`} variant="secondary" onPress={() => router.push('/warehouse')} />
       </View>
     </SafeAreaView>

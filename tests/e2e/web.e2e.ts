@@ -120,7 +120,7 @@ async function step(name: string, fn: () => Promise<void>): Promise<void> {
   }
 }
 
-const manualInput = () => page.getByPlaceholder('Код комірки або SKU вручну');
+const manualInput = () => page.getByPlaceholder('Код комірки або SKU вручну').filter({ visible: true }).first();
 async function manual(text: string): Promise<void> {
   await manualInput().fill(text);
   await manualInput().press('Enter');
@@ -309,6 +309,47 @@ try {
     if (got !== want) throw new Error(got);
   });
 
+  await step('інвентаризація стелажа: сліпий перерахунок, порожня комірка, розбіжності на сервері', async () => {
+    await fake.db.exec(`
+      insert into documents (type, warehouse_id, status, scope_rack_id, note)
+      select 'inventory', warehouse_id, 'open', rack_id, 'Стелаж A-01' from bins where code = 'A-01-1-1'`);
+    await text(/^Черга \(0\)/).click();
+    await text('Синхронізувати зараз').click();
+    await waitFor('синхронізація', async () => text('Черга порожня').count(), (n) => n > 0);
+    await page.goBack();
+    await text('Інвентаризація').click();
+    await text('ІН-K1-26-00001').waitFor();
+    await text(/^Перераховано 0 з \d+ комірок/).waitFor();
+    await manual('BLT-M8x40');
+    await text('Спершу відскануйте комірку').waitFor();
+    await manual('A-01-1-1');
+    await manual('BLT-M8x40');
+    await page.getByLabel('Кількість').filter({ visible: true }).fill('88');
+    await page.getByLabel('Кількість').filter({ visible: true }).press('Enter');
+    await text('Показати облік').click();
+    await text(/^Болт М8×40 DIN 933 — /).waitFor();
+    await text('Комірку перераховано').click();
+    await text('A-01-1-1: перераховано, позицій 1').waitFor();
+    await text(/^Перераховано 1 з \d+ комірок/).waitFor();
+    // Порожня комірка — лише після підтвердження.
+    await manual('A-01-1-2');
+    page.once('dialog', (d: { accept(): Promise<void> }) => void d.accept());
+    await text('Комірку перераховано').click();
+    await text('A-01-1-2: порожня, записано').waitFor();
+    const disc = await waitFor(
+      'розбіжності на сервері',
+      async () =>
+        (
+          await fake.db.query<{ code: string; expected: number; actual: number }>(
+            `select b.code, d.expected, d.actual from discrepancies d join bins b on b.id = d.bin_id where d.cause = 'inventory' order by b.code`,
+          )
+        ).rows,
+      (r) => r.length === 2,
+    );
+    if (JSON.stringify(disc) !== JSON.stringify([{ code: 'A-01-1-1', expected: 90, actual: 88 }, { code: 'A-01-1-2', expected: 85, actual: 0 }])) throw new Error(JSON.stringify(disc));
+    await page.goBack();
+  });
+
   await step('черга: усе відправлено', async () => {
     await text(/^Черга \(0\)/).click();
     await text('Синхронізувати зараз').waitFor();
@@ -338,9 +379,12 @@ try {
     const records = await waitFor(
       'автосинхронізація після появи мережі',
       async () =>
-        (await fake.db.query<{ device_id: string; device_seq: number }>('select device_id, device_seq::int as device_seq from movements')).rows.map(
-          (r): ServerDeviceRecord => ({ ...r, kind: 'movement' }),
-        ),
+        (
+          await fake.db.query<ServerDeviceRecord>(
+            `select device_id, device_seq::int as device_seq, 'movement' as kind from movements
+             union all select device_id, device_seq::int, 'bin_count' from inventory_bin_counts`,
+          )
+        ).rows,
       (rows) => rows.length === seqAfter,
       60_000,
     );
