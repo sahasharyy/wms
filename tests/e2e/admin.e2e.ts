@@ -92,10 +92,10 @@ function expectEq<T>(actual: T, expected: T, what: string) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${what}: очікувалось ${JSON.stringify(expected)}, отримано ${JSON.stringify(actual)}`);
 }
 
-async function login(user: StackUser) {
+async function login(user: StackUser, password = STACK_PASSWORD) {
   await page.goto(`${base}/login/`);
   await page.getByLabel('Email').fill(user.email);
-  await page.getByLabel('Пароль').fill(STACK_PASSWORD);
+  await page.getByLabel('Пароль').fill(password);
   await page.getByRole('button', { name: 'Увійти' }).click();
 }
 async function logout() {
@@ -324,6 +324,49 @@ try {
     for (let i = 0; i < 30 && q(`select role from user_warehouses uw join profiles p on p.user_id = uw.user_id where p.full_name = 'Комірник 1'`) !== 'warehouse_manager'; i++) await page.waitForTimeout(100);
     expectEq(q(`select role from user_warehouses uw join profiles p on p.user_id = uw.user_id where p.full_name = 'Комірник 1'`), 'warehouse_manager', 'роль у базі');
     await logout();
+  });
+
+  await step('власник: новий обліковий запис, скидання пароля, вимкнення', async () => {
+    await login(stack.users.owner!);
+    await nav('Користувачі');
+    await page.getByRole('cell', { name: 'owner@wms.test' }).waitFor();
+    await page.getByRole('button', { name: 'Новий користувач' }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.getByLabel('Ім’я').fill('Комірник 3');
+    await dlg.getByLabel('Email (логін)').fill('kom3@wms.test');
+    await dlg.getByLabel('Роль нового користувача на складі K1').selectOption('storekeeper');
+    await dlg.getByRole('button', { name: 'Створити' }).click();
+    const first = await page.locator('.password').innerText();
+    expectEq(first.length, 12, 'довжина згенерованого пароля');
+    expectEq(first, stack.passwordOf('kom3@wms.test'), 'пароль у Auth');
+    expectEq(q(`select p.full_name || '|' || uw.role from profiles p join user_warehouses uw using (user_id) join auth.users u on u.id = p.user_id where u.email = 'kom3@wms.test'`), 'Комірник 3|storekeeper', 'профіль і роль');
+    await page.getByRole('row', { name: /Комірник 3/ }).getByText('ще не входив').waitFor();
+
+    // Друге створення з тим самим email: зрозуміла відмова, нічого не дублюється.
+    await page.getByRole('button', { name: 'Новий користувач' }).click();
+    await dlg.getByLabel('Ім’я').fill('Двійник');
+    await dlg.getByLabel('Email (логін)').fill('kom3@wms.test');
+    expectHttpErrors++;
+    await dlg.getByRole('button', { name: 'Створити' }).click();
+    await dlg.getByText('Користувач з таким email уже існує').waitFor();
+    await dlg.getByRole('button', { name: 'Скасувати' }).click();
+    expectEq(q(`select count(*) from auth.users where email = 'kom3@wms.test'`), '1', 'облікових записів kom3');
+
+    await page.getByRole('row', { name: /Комірник 3/ }).getByRole('button', { name: 'Скинути пароль' }).click();
+    await page.getByText('Новий пароль для').waitFor();
+    const second = await page.locator('.password').innerText();
+    if (second === first) throw new Error('пароль не змінився');
+    expectEq(second, stack.passwordOf('kom3@wms.test'), 'новий пароль у Auth');
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-users.png`) });
+
+    await page.getByLabel('Активний: Комірник 3').click();
+    for (let i = 0; i < 30 && q(`select is_active from profiles where full_name = 'Комірник 3'`) !== 'f'; i++) await page.waitForTimeout(100);
+    expectEq(q(`select is_active from profiles where full_name = 'Комірник 3'`), 'f', 'профіль вимкнено');
+    await logout();
+
+    expectHttpErrors++;
+    await login({ id: '', email: 'kom3@wms.test' }, second);
+    await page.getByText('Обліковий запис вимкнено').waitFor();
   });
 
   if (problems.length) throw new Error(`Помилки в браузері:\n${problems.join('\n')}`);

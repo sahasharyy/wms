@@ -1,6 +1,8 @@
 // Локальний «Supabase» для наскрізних тестів адмінки: справжній Postgres, справжній PostgREST
 // (той самий REST, що й у Supabase, з RLS) і невеликий Node-шлюз із заглушкою Auth, яка підписує JWT.
 // Міграції — ті самі, що на живому проєкті; заглушка auth — та сама, що в тестах PGlite.
+// Шлюз також відповідає на потрібну частину Admin API Auth (створення, список, пароль, бан)
+// і віддає Edge Function admin-users з тим самим handler.ts, що розгортається в Supabase.
 //
 // Потрібні: PostgreSQL (initdb/postgres у /usr/lib/postgresql/*/bin, psql) і бінарник PostgREST
 // (змінна POSTGREST_BIN або postgrest у PATH). Запуск від root — через користувача postgres.
@@ -12,6 +14,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AUTH_STUB } from '../db/harness.ts';
+import { createHandler } from '../../supabase/functions/admin-users/handler.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const JWT_SECRET = 'local-stack-jwt-secret-at-least-32-characters';
@@ -29,6 +32,10 @@ export interface Stack {
   sql(query: string): string;
   /** JWT користувача — щоб викликати REST/RPC з тесту від його імені. */
   token(user: StackUser): string;
+  /** Ключ service_role стенду (для тестів серверних функцій). */
+  serviceKey: string;
+  /** Пароль облікового запису в заглушці Auth (після створення чи скидання через Admin API). */
+  passwordOf(email: string): string | undefined;
   stop(): Promise<void>;
 }
 
@@ -108,6 +115,17 @@ export async function startStack(opts: { port?: number; pgPort?: number; restPor
 
   // Користувачі тестового складу K1: так само, як scripts/create-test-users.ts на живому проєкті.
   const users: Record<string, StackUser> = {};
+  // Стан заглушки Auth: усі облікові записи, зокрема створені через Admin API під час тесту.
+  interface Account {
+    id: string;
+    email: string;
+    password: string;
+    created_at: string;
+    last_sign_in_at: string | null;
+    banned_until: string | null;
+    user_metadata: Record<string, unknown>;
+  }
+  const accounts = new Map<string, Account>();
   const people: Array<[string, string, string | null, string | null]> = [
     ['owner', 'Власник', 'owner', null],
     ['sales', 'Менеджер продажу', 'sales_manager', null],
@@ -117,6 +135,7 @@ export async function startStack(opts: { port?: number; pgPort?: number; restPor
   for (const [key, name, global, whRole] of people) {
     const id = randomUUID();
     users[key] = { id, email: `${key}@wms.test` };
+    accounts.set(id, { id, email: `${key}@wms.test`, password: STACK_PASSWORD, created_at: new Date().toISOString(), last_sign_in_at: null, banned_until: null, user_metadata: { full_name: name } });
     psql(`insert into auth.users (id, email, raw_user_meta_data) values ('${id}', '${key}@wms.test', '{"full_name": "${name}"}');
           ${global ? `update public.profiles set global_role = '${global}' where user_id = '${id}';` : ''}
           ${whRole ? `insert into public.user_warehouses (user_id, warehouse_id, role) select '${id}', id, '${whRole}' from public.warehouses where code = 'K1';` : ''}`);
@@ -141,20 +160,37 @@ export async function startStack(opts: { port?: number; pgPort?: number; restPor
 
   const token = (u: StackUser) =>
     signJwt({ sub: u.id, email: u.email, role: 'authenticated', aud: 'authenticated', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
-  const session = (u: StackUser) => ({
-    access_token: token(u),
+  const serviceKey = signJwt({ role: 'service_role', iss: 'local-stack', iat: Math.floor(Date.now() / 1000) });
+  const authUser = (a: Account) => ({
+    id: a.id,
+    email: a.email,
+    aud: 'authenticated',
+    role: 'authenticated',
+    app_metadata: { provider: 'email' },
+    user_metadata: a.user_metadata,
+    email_confirmed_at: a.created_at,
+    created_at: a.created_at,
+    updated_at: a.created_at,
+    last_sign_in_at: a.last_sign_in_at,
+    banned_until: a.banned_until,
+  });
+  const session = (a: Account) => ({
+    access_token: token(a),
     token_type: 'bearer',
     expires_in: 3600,
     expires_at: Math.floor(Date.now() / 1000) + 3600,
-    refresh_token: `refresh-${u.id}`,
-    user: { id: u.id, email: u.email, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: new Date(0).toISOString() },
+    refresh_token: `refresh-${a.id}`,
+    user: authUser(a),
   });
+  const banned = (a: Account) => !!a.banned_until && Date.parse(a.banned_until) > Date.now();
+  const sqlText = (v: string) => `'${v.replaceAll("'", "''")}'`;
+  const functions: Record<string, (req: Request) => Promise<Response>> = {};
 
   const cors = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-    'Access-Control-Expose-Headers': 'Content-Range, Content-Profile, Preference-Applied',
+    'Access-Control-Expose-Headers': 'Content-Range, Content-Profile, Preference-Applied, X-Supabase-Api-Version',
   };
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { ...cors, 'Content-Type': 'application/json' });
@@ -169,7 +205,8 @@ export async function startStack(opts: { port?: number; pgPort?: number; restPor
 
   const gateway: Server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
-    if (req.method === 'OPTIONS') {
+    // Preflight до функцій відповідає сама функція, як за шлюзом Supabase.
+    if (req.method === 'OPTIONS' && !url.pathname.startsWith('/functions/v1/')) {
       res.writeHead(204, cors);
       return res.end();
     }
@@ -179,24 +216,94 @@ export async function startStack(opts: { port?: number; pgPort?: number; restPor
     if (url.pathname.startsWith('/auth/v1/')) {
       const body = await readBody(req);
       const route = url.pathname.slice('/auth/v1'.length);
+      // Як GoTrue: за цим заголовком auth-js читає машинний код помилки (email_exists тощо).
+      res.setHeader('x-supabase-api-version', '2024-01-01');
       if (route === '/token') {
         const p = body.length ? JSON.parse(body.toString()) : {};
         const grant = url.searchParams.get('grant_type');
-        const user =
+        const all = [...accounts.values()];
+        const account =
           grant === 'refresh_token'
-            ? Object.values(users).find((u) => p.refresh_token === `refresh-${u.id}`)
-            : Object.values(users).find((u) => u.email === String(p.email ?? '').toLowerCase() && p.password === STACK_PASSWORD);
-        return user ? json(res, 200, session(user)) : json(res, 400, { error: 'invalid_grant', error_description: 'Invalid login credentials', msg: 'Invalid login credentials', code: 'invalid_credentials' });
+            ? all.find((a) => p.refresh_token === `refresh-${a.id}`)
+            : all.find((a) => a.email === String(p.email ?? '').toLowerCase() && p.password === a.password);
+        if (!account) return json(res, 400, { error: 'invalid_grant', error_description: 'Invalid login credentials', msg: 'Invalid login credentials', code: 'invalid_credentials' });
+        if (banned(account)) return json(res, 400, { error: 'invalid_grant', msg: 'User is banned', code: 'user_banned' });
+        account.last_sign_in_at = new Date().toISOString();
+        return json(res, 200, session(account));
       }
       if (route === '/user') {
-        const user = claims && Object.values(users).find((u) => u.id === claims.sub);
-        return user ? json(res, 200, session(user).user) : json(res, 401, { msg: 'invalid JWT' });
+        const account = claims?.sub ? accounts.get(claims.sub) : undefined;
+        return account ? json(res, 200, authUser(account)) : json(res, 401, { msg: 'invalid JWT', code: 'bad_jwt' });
+      }
+      if (route.startsWith('/admin/users')) {
+        if (claims?.role !== 'service_role') return json(res, 403, { msg: 'User not allowed', code: 'not_admin' });
+        const p = body.length ? JSON.parse(body.toString()) : {};
+        const id = route.slice('/admin/users/'.length);
+        if (route === '/admin/users' && req.method === 'GET') {
+          const page = Number(url.searchParams.get('page') ?? 1);
+          const perPage = Number(url.searchParams.get('per_page') ?? 50);
+          const list = [...accounts.values()].sort((a, b) => a.created_at.localeCompare(b.created_at));
+          res.setHeader('x-total-count', String(list.length));
+          return json(res, 200, { users: list.slice((page - 1) * perPage, page * perPage).map(authUser), aud: 'authenticated' });
+        }
+        if (route === '/admin/users' && req.method === 'POST') {
+          const email = String(p.email ?? '').toLowerCase();
+          if ([...accounts.values()].some((a) => a.email === email)) {
+            return json(res, 422, { code: 'email_exists', msg: 'A user with this email address has already been registered' });
+          }
+          if (String(p.password ?? '').length < 6) return json(res, 422, { code: 'weak_password', msg: 'Password should be at least 6 characters.', weak_password: { reasons: ['length'] } });
+          const account: Account = {
+            id: randomUUID(),
+            email,
+            password: String(p.password),
+            created_at: new Date().toISOString(),
+            last_sign_in_at: null,
+            banned_until: null,
+            user_metadata: p.user_metadata ?? {},
+          };
+          psql(`insert into auth.users (id, email, raw_user_meta_data) values ('${account.id}', ${sqlText(email)}, ${sqlText(JSON.stringify(account.user_metadata))}::jsonb);`);
+          accounts.set(account.id, account);
+          return json(res, 200, authUser(account));
+        }
+        const account = accounts.get(id);
+        if (!account) return json(res, 404, { code: 'user_not_found', msg: 'User not found' });
+        if (req.method === 'GET') return json(res, 200, authUser(account));
+        if (req.method === 'PUT') {
+          if (p.password !== undefined) {
+            if (String(p.password).length < 6) return json(res, 422, { code: 'weak_password', msg: 'Password should be at least 6 characters.', weak_password: { reasons: ['length'] } });
+            account.password = String(p.password);
+          }
+          if (p.ban_duration === 'none') account.banned_until = null;
+          else if (typeof p.ban_duration === 'string') {
+            const hours = Number(p.ban_duration.replace(/h$/, ''));
+            account.banned_until = new Date(Date.now() + hours * 3_600_000).toISOString();
+          }
+          return json(res, 200, authUser(account));
+        }
+        if (req.method === 'DELETE') {
+          psql(`delete from auth.users where id = '${account.id}';`);
+          accounts.delete(account.id);
+          return json(res, 200, {});
+        }
       }
       if (route === '/logout') {
         res.writeHead(204, cors);
         return res.end();
       }
       return json(res, 404, { msg: `auth route ${route} is not in the local stack` });
+    }
+
+    if (url.pathname.startsWith('/functions/v1/')) {
+      const fn = functions[url.pathname.slice('/functions/v1/'.length)];
+      if (!fn) return json(res, 404, { message: 'function not found' });
+      const body = await readBody(req);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
+      const out = await fn(new Request(`http://127.0.0.1${url.pathname}`, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method ?? '') ? undefined : new Uint8Array(body) }));
+      const h: Record<string, string> = {};
+      out.headers.forEach((v, k) => (h[k] = v));
+      res.writeHead(out.status, h);
+      return res.end(Buffer.from(await out.arrayBuffer()));
     }
 
     if (url.pathname.startsWith('/rest/v1')) {
@@ -221,12 +328,15 @@ export async function startStack(opts: { port?: number; pgPort?: number; restPor
     json(res, 404, { message: 'not found' });
   });
   await new Promise<void>((r) => gateway.listen(port, '127.0.0.1', r));
+  functions['admin-users'] = createHandler({ url: `http://127.0.0.1:${port}`, serviceKey });
 
   return {
     url: `http://127.0.0.1:${port}`,
     users,
     sql: psql,
     token,
+    serviceKey,
+    passwordOf: (email) => [...accounts.values()].find((a) => a.email === email.toLowerCase())?.password,
     async stop() {
       gateway.close();
       rest.kill('SIGTERM');

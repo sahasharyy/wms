@@ -33,6 +33,7 @@
     "packages/*/src",
     "packages/*/test",
     "tests",
-    "scripts"
+    "scripts",
+    "supabase/functions/admin-users/handler.ts"
   ]
 }

@@ -206,6 +206,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
       if (error || !data.user) {
         if (error && /fetch|network/i.test(error.message)) throw new Error('Немає мережі. Вхід потребує зв’язку з сервером.');
+        if (error?.code === 'user_banned') throw new Error('Обліковий запис вимкнено. Зверніться до керівника.');
         throw new Error('Неправильний email або пароль');
       }
       const prev = userRef.current;

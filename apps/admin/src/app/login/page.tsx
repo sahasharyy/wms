@@ -25,7 +25,14 @@ export default function LoginPage() {
     setError(undefined);
     const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
     setBusy(false);
-    if (error) setError(error.message === 'Invalid login credentials' ? 'Невірний email або пароль' : humanError(error));
+    if (error)
+      setError(
+        error.message === 'Invalid login credentials'
+          ? 'Невірний email або пароль'
+          : error.code === 'user_banned'
+            ? 'Обліковий запис вимкнено. Зверніться до власника.'
+            : humanError(error),
+      );
   }
 
   return (
