@@ -24,7 +24,7 @@ export type ScanErrorCode =
 
 export type ScanOutcome =
   | { type: 'bin'; bin: BinRow }
-  | { type: 'item'; bin: BinRow; product: ProductRow; pack: PackUnitRow | null; qty_base: number }
+  | { type: 'item'; bin: BinRow; product: ProductRow; pack: PackUnitRow | null; qty_base: number; unit?: string }
   | { type: 'rack'; label: string }
   | { type: 'error'; code: ScanErrorCode };
 
@@ -102,7 +102,7 @@ export class ScanSession {
         if (!unit || !product || unit.product_id !== product.id || unit.status !== 'in_stock' || !unit.qty) return err('not_found');
         if (!this.activeBin) return err('scan_bin_first');
         if (this.expectation?.product_id && this.expectation.product_id !== product.id) return err('wrong_product');
-        return { type: 'item', bin: this.activeBin, product, pack: null, qty_base: unit.qty };
+        return { type: 'item', bin: this.activeBin, product, pack: null, qty_base: unit.qty, unit: unit.label };
       }
     }
   }

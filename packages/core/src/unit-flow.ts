@@ -77,6 +77,8 @@ export const unitText = {
   moved: (name: string, bin: string) => `Переміщено: ${name} → ${bin}`,
   shipped: (name: string, qty: number) => `Вивантажено: ${name}, ${qty}`,
   scanUnit: 'Скануйте наклейку товару',
+  foundBox: 'Цю коробку не знайшли на інвентаризації. Перерахуйте вміст, потім скануйте полицю',
+  foundPiece: 'Цю штуку не знайшли на інвентаризації. Скануйте полицю, щоб повернути її на облік',
   notShipped: 'Ця наклейка не вивантажувалась із цього складу — повертати нічого. Якщо її ще не приймали, оберіть «Прийняття»',
   inStockNoReturn: (bin: string) => `Ця наклейка на складі, комірка ${bin} — повертати нічого`,
   returnQty: 'Перерахуйте, скільки повернулось у коробці, потім скануйте полицю',
@@ -190,6 +192,8 @@ export class UnitFlow {
       if (st?.status === 'shipped') return this.ports.signal(false, unitText.alreadyShipped);
       const qty = kind === 'piece' ? 1 : null;
       this.set({ card: { ...base, bin: null, qty, isNew: true } });
+      // Втрачена на інвентаризації й знайдена — приймається знову, з перерахованою кількістю.
+      if (st?.status === 'lost') return this.ports.signal(true, kind === 'box' ? unitText.foundBox : unitText.foundPiece);
       return this.ports.signal(true, qty === null ? unitText.enterQty : unitText.scanShelf);
     }
     if (mode === 'return') {
@@ -201,7 +205,7 @@ export class UnitFlow {
       return this.ports.signal(true, kind === 'box' ? unitText.returnQty : unitText.scanShelf);
     }
     // Переміщення і вивантаження — лише того, що лежить на цьому складі.
-    if (!st || st.status === 'printed') return this.ports.signal(false, unitText.notInStock);
+    if (!st || st.status === 'printed' || st.status === 'lost') return this.ports.signal(false, unitText.notInStock);
     if (st.status === 'shipped') return this.ports.signal(false, unitText.alreadyShipped);
     if (!bin || bin.warehouse_id !== this.warehouseId) return this.ports.signal(false, unitText.otherWarehouse);
     this.set({ card: { ...base, qty: st.qty, isNew: false } });

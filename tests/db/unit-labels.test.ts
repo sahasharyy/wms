@@ -110,6 +110,68 @@ describe('унікальні наклейки', () => {
     expect(await push([{ product: box, from: null, to: k1.receivingBin, qty: 9, unit: a, reason: 'unit_returned' }])).toEqual(['accepted']);
   });
 
+  test('інвентаризація: затверджена нестача робить невідскановані наклейки втраченими; знайдену приймають знову', async () => {
+    const { db, k1, manager, keeper, box, push, labels, unit, stock } = await setup();
+    const [a, b, c] = await labels(box, 3);
+    const shelf = k1.bins[0]!;
+    await push([
+      { product: box, from: null, to: shelf, qty: 10, unit: a },
+      { product: box, from: null, to: shelf, qty: 10, unit: b },
+      { product: box, from: null, to: shelf, qty: 10, unit: c },
+    ]);
+    const doc = (await rpc<{ id: string }>(db, manager, 'create_inventory', { p: { warehouse_id: k1.warehouseId } })).id;
+    let seq = 1000;
+    const count = async (qty: number, codes: string[] | undefined, bin = shelf) => {
+      const r = await rpc<PushResponse>(db, keeper, 'push_batch', {
+        p_batch: {
+          device_id: crypto.randomUUID(), device_name: 'inv', device_clock: new Date().toISOString(), movements: [],
+          bin_counts: [{
+            id: uuidv7(), document_id: doc, bin_id: bin, user_id: keeper, device_seq: ++seq, counted_at_device: new Date().toISOString(),
+            lines: [{ product_id: box, qty }], ...(codes ? { unit_codes: codes } : {}),
+          }],
+        },
+      });
+      expect(r.results[0]!.status).toBe('accepted');
+    };
+    const approve = async (expected = 1) => {
+      const ids = (await db.query<{ id: string }>(`select id from discrepancies where status = 'open' and product_id = $1`, [box])).rows.map((r) => r.id);
+      expect(ids.length).toBe(expected);
+      return rpc<{ lost_units: number }>(db, manager, 'resolve_discrepancies', { p_ids: `{${ids.join(',')}}`, p_decision: 'approve' });
+    };
+
+    // Перерахунок старої версії (без списку наклейок): нестача затверджується, наклейки не чіпаємо.
+    await count(25, undefined);
+    expect((await approve()).lost_units).toBe(0);
+    expect(await stock(box, shelf)).toBe(25);
+    expect((await unit(c!)).status).toBe('in_stock');
+
+    // Знайшли лише коробки a і b (у b — 15 після попереднього коригування, перераховано 20): нестача 5 → c втрачена.
+    await count(20, [a!.toLowerCase(), b!]);
+    expect((await approve()).lost_units).toBe(1);
+    expect(await stock(box, shelf)).toBe(20);
+    expect(await unit(c!)).toMatchObject({ status: 'lost', bin_id: null, warehouse_id: null });
+    expect((await unit(a!)).status).toBe('in_stock');
+    // Втрачену не вивантажити й не перемістити.
+    expect(await push([{ product: box, from: shelf, to: null, qty: 10, unit: c }])).toEqual(['unit_not_in_bin']);
+    // Знайшли: приймається знову з перерахованою кількістю.
+    expect(await push([{ product: box, from: null, to: shelf, qty: 8, unit: c }])).toEqual(['accepted']);
+    expect(await unit(c!)).toMatchObject({ status: 'in_stock', qty: 8, bin_id: shelf });
+    expect(await stock(box, shelf)).toBe(28);
+
+    // Коробку d поклали не на ту полицю: на shelf її не знайшли, зате порахували в сусідній комірці.
+    const [d] = await labels(box, 1);
+    await push([{ product: box, from: null, to: shelf, qty: 10, unit: d }]);
+    await count(10, [d!], k1.bins[1]!);
+    await count(28, [a!, b!, c!]);
+    expect((await approve(2)).lost_units).toBe(0);
+    expect((await unit(d!)).status).toBe('in_stock');
+    // Комірка порожня — усі її наклейки втрачені, навіть без сканів (крім d, порахованої поруч).
+    await count(0, undefined);
+    expect((await approve()).lost_units).toBe(3);
+    expect((await unit(a!)).status).toBe('lost');
+    expect((await unit(d!)).status).toBe('in_stock');
+  });
+
   test('телефон отримує наклейки свого складу, включно з вивантаженими', async () => {
     const { db, k1, keeper, box, push, labels } = await setup();
     const [a, b] = await labels(box, 2);

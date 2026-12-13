@@ -195,6 +195,7 @@ function UnitLabelsPrint({ product, disabled }: { product: Product; disabled: bo
       {stats ? (
         <span className="muted">
           Надруковано й ще не прийнято: {stats.printed} · на складі: {stats.in_stock} · вивантажено: {stats.shipped}
+          {stats.lost > 0 && <> · не знайдено на інвентаризації: {stats.lost}</>}
         </span>
       ) : null}
       <div className="row">

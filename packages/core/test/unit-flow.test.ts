@@ -3,7 +3,7 @@ import { MemoryReplica, UnitFlow, encodeQr, encodeUnitQr, parseQr, unitState, un
 
 const WH = 'wh-1';
 const L = { a1: 'A0100001', a2: 'A0100002', rcv: 'RCV00001', shp: 'SHP00001', other: 'K9000001', piece: 'P0000001', box: 'X0000001' };
-const U = { p1: 'V0000001', b1: 'V0000002', b2: 'V0000003' };
+const U = { p1: 'V0000001', b1: 'V0000002', b2: 'V0000003', b3: 'V0000004' };
 
 function replica(): MemoryReplica {
   const r = new MemoryReplica();
@@ -25,6 +25,8 @@ function replica(): MemoryReplica {
     { table: 'products', seq: 0, row: { id: 'box', sku: 'BX', name: 'Цвяхи', base_unit: 'шт', label: L.box, is_active: true, storage_type: 'box' } },
     // Коробка b2 уже лежить на A-01-1-1 (знімок сервера).
     { table: 'unit_labels', seq: 0, row: { id: 'u-b2', product_id: 'box', label: U.b2, kind: 'box', qty: 30, status: 'in_stock', warehouse_id: WH, bin_id: 'a1', received_at: null, shipped_at: null } },
+    // Коробку b3 не знайшли на інвентаризації.
+    { table: 'unit_labels', seq: 0, row: { id: 'u-b3', product_id: 'box', label: U.b3, kind: 'box', qty: 40, status: 'lost', warehouse_id: null, bin_id: null, received_at: null, shipped_at: null } },
   ];
   void r.applyChanges(changes, 1, '2026-12-12T10:00:00Z');
   return r;
@@ -137,6 +139,19 @@ describe('UnitFlow', () => {
     expect(last()).toEqual({ ok: true, text: unitText.shipped('Цвяхи', 30) });
     await flow.scan(unit('box', 'b2'));
     expect(last()).toEqual({ ok: false, text: unitText.alreadyShipped });
+  });
+
+  test('втрачена на інвентаризації: не переміщується й не вивантажується, знайдену приймають знову', async () => {
+    flow.setMode('move');
+    await flow.scan(unit('box', 'b3'));
+    expect(last()).toEqual({ ok: false, text: unitText.notInStock });
+    flow.setMode('ship');
+    await flow.scan(unit('box', 'b3'));
+    expect(last()).toEqual({ ok: false, text: unitText.notInStock });
+    flow.setMode('receive');
+    await flow.scan(unit('box', 'b3'));
+    expect(last()).toEqual({ ok: true, text: unitText.foundBox });
+    expect(flow.state.card).toMatchObject({ qty: null, isNew: true, bin: null });
   });
 
   test('невідомий товар і стан наклейки з черги', async () => {

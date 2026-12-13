@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import { InventoryFlow, MemoryReplica, balanceKey, encodeQr, inventoryText, type BalanceKey, type BinCountDraft, type Change } from '@wms/core';
+import { InventoryFlow, MemoryReplica, balanceKey, encodeQr, encodeUnitQr, inventoryText, type BalanceKey, type BinCountDraft, type Change } from '@wms/core';
 
 const WH = 'wh-1';
 const L = { a1: 'A0100001', a2: 'A0100002', b1: 'B0100001', rcv: 'RCV00001', bolt: 'B0000001', nut: 'N0000001', box: 'BX000001' };
@@ -35,6 +35,7 @@ function replica(): MemoryReplica {
     { table: 'products', seq: 0, row: { id: 'bolt', sku: 'BLT', name: 'Болт', base_unit: 'шт', label: L.bolt, is_active: true } },
     { table: 'products', seq: 0, row: { id: 'nut', sku: 'NUT', name: 'Гайка', base_unit: 'шт', label: L.nut, is_active: true } },
     { table: 'pack_units', seq: 0, row: { id: 'box', product_id: 'bolt', name: 'Коробка', factor: 50, label: L.box, is_active: true } },
+    { table: 'unit_labels', seq: 0, row: { id: 'u1', product_id: 'bolt', label: 'V0000001', kind: 'box', qty: 20, status: 'in_stock', warehouse_id: WH, bin_id: 'a1', received_at: null, shipped_at: null } },
     doc('all', {}),
     doc('zone-a', { scope_zone_id: 'z-a' }),
     doc('nuts', {}),
@@ -79,6 +80,24 @@ describe('InventoryFlow', () => {
   test('nothing without a task', async () => {
     await flow.scan(qr.bin('a1'));
     expect(last()).toEqual({ ok: false, text: inventoryText.noDocument });
+  });
+
+  test('наклейки: скан додає кількість коробки, вдруге не рахується, коди йдуть у перерахунок', async () => {
+    flow.setDocument(rep.document('all')!);
+    await flow.scan(qr.bin('a1'));
+    await flow.scan(encodeUnitQr(L.bolt, 'V0000001'));
+    await flow.scan(qr.product('bolt'));
+    expect(flow.state.lines.map((l) => [l.product.id, l.qty])).toEqual([['bolt', 21]]);
+    await flow.scan(encodeUnitQr(L.bolt, 'V0000001'));
+    expect(last()).toEqual({ ok: false, text: inventoryText.unitTwice });
+    expect(flow.state.lines[0]!.qty).toBe(21);
+    await flow.finishBin();
+    expect(counts).toEqual([{ document_id: 'all', bin_id: 'a1', lines: [{ product_id: 'bolt', qty: 21 }], unit_codes: ['V0000001'] }]);
+    // Видалений рядок забирає і свої наклейки.
+    await flow.scan(qr.bin('a1'));
+    await flow.scan(encodeUnitQr(L.bolt, 'V0000001'));
+    flow.removeLine('bolt');
+    expect(flow.state.units).toEqual([]);
   });
 
   test('blind count: scans add up, packs count by factor, finish records the bin', async () => {

@@ -113,10 +113,10 @@ export async function resolveDiscrepancies(
   ids: string[],
   decision: 'approve' | 'recount' | 'reject',
   note = '',
-): Promise<{ status: string; number?: string; movements?: number }> {
+): Promise<{ status: string; number?: string; movements?: number; lost_units?: number }> {
   const { data, error } = await supabase.rpc('resolve_discrepancies', { p_ids: ids, p_decision: decision, p_note: note });
   if (error) throw error;
-  return data as { status: string; number?: string; movements?: number };
+  return data as { status: string; number?: string; movements?: number; lost_units?: number };
 }
 
 export interface BinMovement {

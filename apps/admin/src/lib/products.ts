@@ -38,6 +38,7 @@ export interface UnitLabelCounts {
   printed: number;
   in_stock: number;
   shipped: number;
+  lost: number;
 }
 
 /** Нові унікальні наклейки товару (RPC create_unit_labels): мітки для друку. */
@@ -48,10 +49,10 @@ export async function createUnitLabels(product: Product, count: number): Promise
   return res.labels.map((l) => ({ kind: 'unit' as const, label: l.label, productLabel: res.product_label, sku: product.sku, name: product.name, unitKind: res.kind }));
 }
 
-/** Скільки наклейок товару надруковано, на складі й вивантажено. */
+/** Скільки наклейок товару надруковано, на складі, вивантажено й втрачено на інвентаризації. */
 export async function unitLabelCounts(productId: string): Promise<UnitLabelCounts> {
   const rows = await fetchAll<{ status: keyof UnitLabelCounts }>((f, t) => supabase.from('unit_labels').select('status').eq('product_id', productId).range(f, t));
-  const out: UnitLabelCounts = { printed: 0, in_stock: 0, shipped: 0 };
+  const out: UnitLabelCounts = { printed: 0, in_stock: 0, shipped: 0, lost: 0 };
   for (const r of rows) out[r.status]++;
   return out;
 }

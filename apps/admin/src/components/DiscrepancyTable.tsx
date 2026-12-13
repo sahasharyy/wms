@@ -66,7 +66,7 @@ export function DiscrepancyTable({
       );
       setDone(
         decision === 'approve'
-          ? `Затверджено: документ коригування ${res.number ?? ''}, рухів ${res.movements ?? 0}`
+          ? `Затверджено: документ коригування ${res.number ?? ''}, рухів ${res.movements ?? 0}${res.lost_units ? `, наклейок не знайдено: ${res.lost_units}` : ''}`
           : decision === 'recount'
             ? `Відправлено на повторний перерахунок: ${chosen.length}`
             : `Відхилено: ${chosen.length}`,

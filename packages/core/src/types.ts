@@ -30,6 +30,8 @@ export interface BinCountRecord {
   device_seq: number;
   counted_at_device: string;
   lines: Array<{ product_id: UUID; qty: number }>;
+  /** Наклейки, відскановані в комірці під час перерахунку; невідскановані при затвердженій нестачі стають «втраченими». */
+  unit_codes?: string[];
 }
 
 export interface PushBatch {
@@ -164,7 +166,8 @@ export interface ProductRow {
 }
 
 export type StorageType = 'piece' | 'box';
-export type UnitStatus = 'printed' | 'in_stock' | 'shipped';
+/** lost — не знайдена на інвентаризації (затверджена нестача); знайдену приймають знову. */
+export type UnitStatus = 'printed' | 'in_stock' | 'shipped' | 'lost';
 
 /** Унікальна наклейка на штуці чи коробці (стан веде сервер). */
 export interface UnitLabelRow {

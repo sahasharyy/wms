@@ -496,7 +496,7 @@ function UnitPanel({
     if (Number.isFinite(n) && n > 0) onQty(n);
   };
   const statusText =
-    card.status === 'in_stock' ? `На складі${card.bin ? `, комірка ${card.bin.code}` : ''}` : card.status === 'shipped' ? 'Вивантажено' : 'Ще не прийнято';
+    card.status === 'in_stock' ? `На складі${card.bin ? `, комірка ${card.bin.code}` : ''}` : card.status === 'shipped' ? 'Вивантажено' : card.status === 'lost' ? 'Не знайдено на інвентаризації' : 'Ще не прийнято';
   return (
     <Card>
       <Text style={s.label}>

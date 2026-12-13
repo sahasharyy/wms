@@ -45,6 +45,8 @@ export interface InventoryState {
   document: DocumentRow | null;
   bin: BinRow | null;
   lines: CountLine[];
+  /** Наклейки, уже пораховані в цій комірці (кожна — один раз), з товаром рядка. */
+  units: Array<{ label: string; product_id: UUID }>;
   /** Показати облікові кількості (за замовчуванням приховано). */
   showBook: boolean;
   busy: boolean;
@@ -67,13 +69,14 @@ export const inventoryText = {
   emptyTitle: 'Комірка порожня?',
   emptyMessage: (bin: string) => `Підтвердити, що в ${bin} нічого немає?`,
   emptyOk: 'Так, порожня',
+  unitTwice: 'Цю наклейку вже пораховано в комірці',
   recorded: (bin: string, n: number) => (n === 0 ? `${bin}: порожня, записано` : `${bin}: перераховано, позицій ${n}`),
   recordFailed: (reason: string) => `Не вдалося записати: ${reason}`,
 };
 
 export class InventoryFlow {
   private readonly session: ScanSession;
-  private _state: InventoryState = { document: null, bin: null, lines: [], showBook: false, busy: false };
+  private _state: InventoryState = { document: null, bin: null, lines: [], units: [], showBook: false, busy: false };
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -101,7 +104,7 @@ export class InventoryFlow {
     if (this._state.busy || this._state.document?.id === doc?.id) return;
     if (this._state.lines.length) return this.ports.signal(false, inventoryText.finishFirst);
     this.session.reset();
-    this.set({ document: doc, bin: null, lines: [] });
+    this.set({ document: doc, bin: null, lines: [], units: [] });
   }
 
   toggleBook(): void {
@@ -122,13 +125,16 @@ export class InventoryFlow {
   }
 
   removeLine(productId: UUID): void {
-    this.set({ lines: this._state.lines.filter((l) => l.product.id !== productId) });
+    this.set({
+      lines: this._state.lines.filter((l) => l.product.id !== productId),
+      units: this._state.units.filter((u) => u.product_id !== productId),
+    });
   }
 
   cancelBin(): void {
     if (this._state.busy) return;
     this.session.reset();
-    this.set({ bin: null, lines: [] });
+    this.set({ bin: null, lines: [], units: [] });
   }
 
   async scan(raw: string): Promise<void> {
@@ -157,14 +163,19 @@ export class InventoryFlow {
         if (!yes) return;
       }
       try {
-        await this.ports.recordCount({ document_id: document.id, bin_id: bin.id, lines: counted.map((l) => ({ product_id: l.product.id, qty: l.qty })) });
+        await this.ports.recordCount({
+          document_id: document.id,
+          bin_id: bin.id,
+          lines: counted.map((l) => ({ product_id: l.product.id, qty: l.qty })),
+          ...(this._state.units.length ? { unit_codes: this._state.units.map((u) => u.label) } : {}),
+        });
       } catch (e) {
         this.ports.signal(false, inventoryText.recordFailed(e instanceof Error ? e.message : String(e)));
         return;
       }
       this.ports.signal(true, inventoryText.recorded(bin.code, counted.length));
       this.session.reset();
-      this.set({ bin: null, lines: [] });
+      this.set({ bin: null, lines: [], units: [] });
     } finally {
       this.set({ busy: false });
     }
@@ -249,12 +260,14 @@ export class InventoryFlow {
         this.session.activeBin = prevBin;
         return signal(false, inventoryText.outOfScope(out.bin.code));
       }
-      this.set({ bin: out.bin, lines: [] });
+      this.set({ bin: out.bin, lines: [], units: [] });
       return signal(true, `Комірка ${out.bin.code}`);
     }
+    if (out.unit && s.units.some((u) => u.label === out.unit)) return signal(false, inventoryText.unitTwice);
     const existing = s.lines.find((l) => l.product.id === out.product.id);
     this.set({
       bin: out.bin,
+      units: out.unit ? [...s.units, { label: out.unit, product_id: out.product.id }] : s.units,
       lines: existing
         ? s.lines.map((l) => (l.product.id === out.product.id ? { ...l, qty: l.qty + out.qty_base } : l))
         : [...s.lines, { product: out.product, qty: out.qty_base }],

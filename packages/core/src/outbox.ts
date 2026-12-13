@@ -64,6 +64,7 @@ export interface BinCountDraft {
   document_id: UUID;
   bin_id: UUID;
   lines: Array<{ product_id: UUID; qty: number }>;
+  unit_codes?: string[];
 }
 
 export interface OutboxOptions {
@@ -131,6 +132,7 @@ export class Outbox {
         device_seq: deviceSeq,
         counted_at_device: now.toISOString(),
         lines: draft.lines.map((l) => ({ ...l })),
+        ...(draft.unit_codes ? { unit_codes: [...draft.unit_codes] } : {}),
       },
     }));
     return entry.record as BinCountRecord;
