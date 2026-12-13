@@ -110,7 +110,10 @@ function DocumentEditor() {
 
   const warehouseId = doc?.warehouse_id ?? newWarehouse ?? '';
   // Поступ документа оновлюється сам, поки користувач нічого не править.
-  const live = useLive(doc ? [doc.warehouse_id] : []);
+  // Отримувач переміщення може не мати прав на склад-відправник: опитуємо лише видимі йому склади документа.
+  const live = useLive(
+    doc ? [doc.warehouse_id, doc.counterpart_warehouse_id].filter((w): w is string => !!w && warehouses.some((x) => x.id === w)) : [],
+  );
   useOnLiveChange(live, () => void load(), !dirty && !busy);
   const warehouse = warehouses.find((w) => w.id === warehouseId);
   const typeParam = doc?.type ?? params.get('type');
