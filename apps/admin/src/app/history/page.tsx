@@ -8,6 +8,8 @@ import { loadBinRefs, loadProfiles, type BinRef } from '@/lib/inventory';
 import { loadProducts } from '@/lib/products';
 import { HISTORY_DAYS, JOURNAL_LIMIT, loadFlows, type FlowRow } from '@/lib/reports';
 import type { Product } from '@/lib/types';
+import { LiveStamp } from '@/components/LiveStamp';
+import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { useSession } from '@/lib/session';
 
@@ -24,6 +26,10 @@ export default function HistoryPage() {
   const [allWh, setAllWh] = useState<Map<string, string>>(new Map());
   const [flows, setFlows] = useState<{ arrivals: FlowRow[]; departures: FlowRow[]; truncated: boolean }>();
   const [error, setError] = useState<string>();
+  const live = useLive([warehouseId]);
+  useOnLiveChange(live, () => {
+    if (warehouseId) loadFlows(warehouseId).then(setFlows, (e) => setError(humanError(e)));
+  });
 
   useEffect(() => {
     const fail = (e: unknown) => setError(humanError(e));
@@ -56,6 +62,7 @@ export default function HistoryPage() {
   return (
     <>
       <PageHeader title="Надходження і вивантаження">
+        <LiveStamp live={live} />
         <WarehouseSelect value={warehouseId} onChange={setWarehouseId} />
       </PageHeader>
       <div className="row" style={{ marginBottom: 12 }}>

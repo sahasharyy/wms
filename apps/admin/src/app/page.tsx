@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Notice, PageHeader, Spinner, fmt } from '@/components/ui';
+import { LiveStamp } from '@/components/LiveStamp';
+import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { useSession } from '@/lib/session';
 import { supabase } from '@/lib/supabase';
@@ -26,6 +28,7 @@ export default function OverviewPage() {
   const [products, setProducts] = useState<number>();
   const [rejected, setRejected] = useState<number>();
   const [error, setError] = useState<string>();
+  const live = useLive(warehouses.map((w) => w.id));
 
   useEffect(() => {
     let cancelled = false;
@@ -54,11 +57,13 @@ export default function OverviewPage() {
     return () => {
       cancelled = true;
     };
-  }, [warehouses]);
+  }, [warehouses, live.version]);
 
   return (
     <>
-      <PageHeader title="Огляд" />
+      <PageHeader title="Огляд">
+        <LiveStamp live={live} />
+      </PageHeader>
       {error ? <Notice kind="error">{error}</Notice> : null}
       {rejected ? (
         <Notice kind="warning">

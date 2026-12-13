@@ -7,6 +7,8 @@ import { WarehouseSelect, useWarehouseChoice } from '@/components/WarehouseSelec
 import { loadBinRefs, loadDiscrepancies, type BinRef, type Discrepancy } from '@/lib/inventory';
 import { loadProducts } from '@/lib/products';
 import type { Product } from '@/lib/types';
+import { LiveStamp } from '@/components/LiveStamp';
+import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { useSession } from '@/lib/session';
 
@@ -35,10 +37,14 @@ export default function DiscrepanciesPage() {
     reload();
   }, [warehouseId, reload]);
 
+  const live = useLive([warehouseId]);
+  useOnLiveChange(live, reload);
+
   if (!warehouses.length) return <Notice kind="warning">Немає доступних складів.</Notice>;
   return (
     <>
       <PageHeader title="Розбіжності">
+        <LiveStamp live={live} />
         <WarehouseSelect value={warehouseId} onChange={setWarehouseId} />
         <select value={onlyActive ? 'active' : 'all'} onChange={(e) => setOnlyActive(e.target.value === 'active')} aria-label="Стан розбіжностей">
           <option value="active">Невирішені</option>

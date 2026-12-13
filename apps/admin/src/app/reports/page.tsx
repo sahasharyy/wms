@@ -10,6 +10,8 @@ import { XLSX_TYPE, downloadBytes, loadProducts } from '@/lib/products';
 import { JOURNAL_LIMIT, loadDocumentNumbers, loadJournal, loadStock, type JournalRow } from '@/lib/reports';
 import type { Product } from '@/lib/types';
 import { buildXlsx, type XlsxCell } from '@/lib/xlsx';
+import { LiveStamp } from '@/components/LiveStamp';
+import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { useSession } from '@/lib/session';
 
@@ -43,16 +45,17 @@ export default function ReportsPage() {
     loadProfiles().then(setPeople, () => undefined);
   }, []);
 
-  useEffect(() => {
+  /** Перечитати звіт; quiet — без спінера (автооновлення). */
+  const loadReport = (quiet: boolean) => {
     if (!warehouseId) return;
-    setError(undefined);
+    if (!quiet) setError(undefined);
     if (kind === 'stock') {
-      setStock(undefined);
+      if (!quiet) setStock(undefined);
       loadStock(warehouseId).then((rows) => setStock(stockByProduct(rows)), (e) => setError(humanError(e)));
       return;
     }
     if (!from || !to || from > to) return;
-    setJournal(undefined);
+    if (!quiet) setJournal(undefined);
     const end = new Date(`${to}T00:00:00`);
     end.setDate(end.getDate() + 1);
     loadJournal(warehouseId, new Date(`${from}T00:00:00`).toISOString(), end.toISOString())
@@ -61,7 +64,10 @@ export default function ReportsPage() {
         setJournal({ ...j, docs: await loadDocumentNumbers(ids) });
       })
       .catch((e) => setError(humanError(e)));
-  }, [warehouseId, kind, from, to]);
+  };
+  useEffect(() => loadReport(false), [warehouseId, kind, from, to]);
+  const live = useLive([warehouseId]);
+  useOnLiveChange(live, () => loadReport(true));
 
   const match = (productId: string) => {
     const q = filter.trim().toLowerCase();
@@ -126,6 +132,7 @@ export default function ReportsPage() {
   return (
     <>
       <PageHeader title="Звіти">
+        <LiveStamp live={live} />
         <WarehouseSelect value={warehouseId} onChange={setWarehouseId} />
         <select value={kind} onChange={(e) => setKind(e.target.value as Kind)} aria-label="Звіт">
           {(Object.keys(KIND_NAMES) as Kind[]).map((k) => (

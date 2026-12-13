@@ -43,6 +43,8 @@ a { color: var(--accent); }
 
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; flex-wrap: wrap; }
 .page-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.live-stamp { align-self: center; font-size: 0.85rem; white-space: nowrap; }
+.live-offline { color: var(--danger, #b42318); }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; margin-bottom: 1rem; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 1rem; }
 .stat { font-size: 1.6rem; font-weight: 650; }

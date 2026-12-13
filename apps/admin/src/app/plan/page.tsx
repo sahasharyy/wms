@@ -11,6 +11,8 @@ import { RackPanel } from '@/components/layout/RackPanel';
 import { RowDialog, type RowDefaults } from '@/components/layout/RowDialog';
 import { ZonePanel } from '@/components/layout/ZonePanel';
 import { Button, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
+import { LiveStamp } from '@/components/LiveStamp';
+import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { downloadLabelsPdf, loadPrintSettings } from '@/lib/labels-pdf';
 import { ZONE_TYPE_NAMES, loadLayout, rackPayload, rackStats, saveRacks, type LayoutData, type Rack, type RackPayload, type Zone } from '@/lib/layout-data';
@@ -65,6 +67,10 @@ export default function PlanPage() {
     setEditing(false);
     reload();
   }, [warehouseId, reload]);
+
+  // Під час редагування плану не перечитуємо: зміни користувача мають лишитися на екрані.
+  const live = useLive([warehouseId]);
+  useOnLiveChange(live, () => void reload(), !editing && !busy);
 
   /** Виконати зміну, показати помилку бази людською мовою, перечитати план. */
   async function run(fn: () => Promise<unknown>, done?: string) {
@@ -288,6 +294,7 @@ export default function PlanPage() {
   return (
     <>
       <PageHeader title="План складу">
+        <LiveStamp live={live} />
         <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} aria-label="Склад">
           {warehouses.map((w) => (
             <option key={w.id} value={w.id}>

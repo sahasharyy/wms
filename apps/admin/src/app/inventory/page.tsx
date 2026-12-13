@@ -9,6 +9,8 @@ import { createInventory, loadBinRefs, loadDiscrepancies, loadInventories, type 
 import { loadProducts } from '@/lib/products';
 import { supabase } from '@/lib/supabase';
 import type { Product } from '@/lib/types';
+import { LiveStamp } from '@/components/LiveStamp';
+import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { useSession } from '@/lib/session';
 
@@ -65,6 +67,9 @@ export default function InventoryPage() {
     reloadDisc();
   }, [reloadDisc]);
 
+  const live = useLive([warehouseId]);
+  useOnLiveChange(live, () => (current ? reloadDisc() : reloadDocs()));
+
   const scopeText = (d: InventoryDoc) => {
     if (d.scope_rack_id) return `Стелаж ${racks.find((r) => r.id === d.scope_rack_id)?.code ?? '?'}`;
     if (d.scope_zone_id) {
@@ -89,6 +94,7 @@ export default function InventoryPage() {
   return (
     <>
       <PageHeader title="Інвентаризація">
+        <LiveStamp live={live} />
         <WarehouseSelect value={warehouseId} onChange={setWarehouseId} />
         {canManage ? (
           <Button variant="primary" onClick={() => setCreating(true)}>

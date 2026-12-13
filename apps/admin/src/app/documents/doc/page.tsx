@@ -24,6 +24,8 @@ import {
   type ProgressRow,
 } from '@/lib/documents';
 import { DOC_BASE } from '@/components/DocumentList';
+import { LiveStamp } from '@/components/LiveStamp';
+import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { downloadLabelsPdf, loadPrintSettings, savePrintSettings, type PrintSettings } from '@/lib/labels-pdf';
 import { loadProducts } from '@/lib/products';
@@ -107,6 +109,9 @@ function DocumentEditor() {
   }, [load]);
 
   const warehouseId = doc?.warehouse_id ?? newWarehouse ?? '';
+  // Поступ документа оновлюється сам, поки користувач нічого не править.
+  const live = useLive(doc ? [doc.warehouse_id] : []);
+  useOnLiveChange(live, () => void load(), !dirty && !busy);
   const warehouse = warehouses.find((w) => w.id === warehouseId);
   const typeParam = doc?.type ?? params.get('type');
   const type: 'receipt' | 'shipment' | 'inter_transfer' = typeParam === 'shipment' || typeParam === 'inter_transfer' ? typeParam : 'receipt';
@@ -220,6 +225,7 @@ function DocumentEditor() {
   return (
     <>
       <PageHeader title={title}>
+        {doc ? <LiveStamp live={live} /> : null}
         {doc ? <span className={`badge badge-doc-${doc.status}`}>{DOCUMENT_STATUS_NAMES[doc.status]}</span> : null}
         <Link className="btn btn-ghost" href={listHref}>
           До списку

@@ -6,6 +6,8 @@ import { Notice, PageHeader, Spinner, fmt } from './ui';
 import { DOCUMENT_STATUS_NAMES, loadAllWarehouses, loadDocuments, loadInTransit, type DocumentStatus, type DocumentSummary } from '@/lib/documents';
 import { loadProducts } from '@/lib/products';
 import type { Product } from '@/lib/types';
+import { LiveStamp } from '@/components/LiveStamp';
+import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { useSession } from '@/lib/session';
 
@@ -74,6 +76,13 @@ export function DocumentList({ type }: { type: ListedType }) {
     loadDocuments(warehouseId, type).then(setDocs, (e) => setError(humanError(e)));
   }, [warehouseId, type]);
 
+  const live = useLive([warehouseId]);
+  useOnLiveChange(live, () => {
+    if (!warehouseId) return;
+    loadDocuments(warehouseId, type).then(setDocs, (e) => setError(humanError(e)));
+    if (type === 'inter_transfer') loadInTransit().then(setInTransit, (e) => setError(humanError(e)));
+  });
+
   const warehouse = warehouses.find((w) => w.id === warehouseId);
   if (!warehouses.length) return <Notice kind="warning">Немає доступних складів.</Notice>;
   const canCreate = warehouse ? (type === 'shipment' ? access.canCreateShipment(warehouse.id) : access.canManageWarehouse(warehouse.id)) : false;
@@ -83,6 +92,7 @@ export function DocumentList({ type }: { type: ListedType }) {
   return (
     <>
       <PageHeader title={t.title}>
+        <LiveStamp live={live} />
         <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} aria-label="Склад">
           {warehouses.map((w) => (
             <option key={w.id} value={w.id}>

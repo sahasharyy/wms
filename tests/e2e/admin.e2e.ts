@@ -644,6 +644,12 @@ try {
     await page.getByRole('heading', { name: 'Вивантаження (2)' }).waitFor();
     await page.getByRole('row', { name: new RegExp(`E2E-BOX.*10 шт.*${labels[0]} \\(коробка\\).*A-01-1-2.*повернення`) }).waitFor();
     await page.getByRole('row', { name: new RegExp(`E2E-BOX.*12 шт.*${labels[0]} \\(коробка\\).*A-01-1-1.*вивантажено.*Комірник 1`) }).waitFor();
+    // Автооновлення: сторінка відкрита, комірник приймає третю коробку — рядок з'являється без перезавантаження.
+    await page.getByText(/^Автооновлення · \d/).waitFor();
+    const late = await pushBatch([move(null, 'A-01-1-1', 3, labels[2]!)], []);
+    expectEq(late.map((r) => r.status).join(','), 'accepted', 'пізнє прийняття');
+    await page.getByRole('heading', { name: 'Надходження (4)' }).waitFor({ timeout: 40_000 });
+    await page.getByRole('row', { name: new RegExp(`E2E-BOX.*3 шт.*${labels[2]} \\(коробка\\)`) }).waitFor();
     if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-history.png`), fullPage: true });
     await logout();
   });
