@@ -1,6 +1,6 @@
 # WMS — правила для Claude Code
 
-Стан роботи й наступні кроки — `docs/HANDOFF.md`; ТЗ — `docs/TZ-WMS.md`; перехід на локальну машину — `docs/LOCAL-START.md`; протокол гейту 1 — `docs/GATE-1.md`; бекапи — `docs/BACKUP.md`; НФВ і здача — `docs/NFR.md`.
+Стан роботи й наступні кроки — `docs/HANDOFF.md`; ТЗ — `docs/TZ-WMS.md`; перехід на локальну машину — `docs/LOCAL-START.md`; хмарна сесія — `docs/CLOUD-START.md`; протокол гейту 1 — `docs/GATE-1.md`; бекапи — `docs/BACKUP.md`; НФВ і здача — `docs/NFR.md`.
 
 ## Git
 
@@ -12,7 +12,7 @@
 
 ## Код
 
-Монорепо npm workspaces, Node 24. `packages/core` — спільне ядро без платформних залежностей; `apps/mobile` — Expo SDK 58 (для API Expo звірятися з документацією SDK 58, див. `apps/mobile/AGENTS.md`); `apps/admin` — Next.js, статичний експорт, лише ключ користувача, права перевіряє RLS. Скрипти `.ts` запускаються напряму через type stripping: імпорти з розширенням `.ts`, без parameter properties і enum. Тексти інтерфейсу українською; ідентифікатори англійською.
+Монорепо npm workspaces, Node 24 (у хмарній сесії — `export PATH=/opt/node24/bin:$PATH`, за замовчуванням там Node 22). `packages/core` — спільне ядро без платформних залежностей; `apps/mobile` — Expo SDK 58 (для API Expo звірятися з документацією SDK 58, див. `apps/mobile/AGENTS.md`); `apps/admin` — Next.js, статичний експорт, лише ключ користувача, права перевіряє RLS. Скрипти `.ts` запускаються напряму через type stripping: імпорти з розширенням `.ts`, без parameter properties і enum. Тексти інтерфейсу українською; ідентифікатори англійською.
 
 Межі довіри: усі правила обліку — в базі (тригери, RPC, RLS), інтерфейс лише показує. Нова логіка бази — нова міграція плюс тест у `tests/db` (PGlite); логіка, що потребує Auth чи REST, — `tests/stack/*.stack.ts`.
 
