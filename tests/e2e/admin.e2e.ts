@@ -68,7 +68,7 @@ page.on('pageerror', (e: Error) => problems.push(`pageerror: ${e.message}`));
 page.on('response', (r: any) => {
   if (r.status() >= 400) {
     if (expectHttpErrors > 0) expectHttpErrors--;
-    else problems.push(`http ${r.status()} ${r.request().method()} ${r.url()}`);
+    else problems.push(`крок ${stepNo}: http ${r.status()} ${r.request().method()} ${r.url()} ${r.request().postData() ?? ''}`);
   }
 });
 page.on('dialog', (d: any) => d.accept());
