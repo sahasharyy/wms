@@ -654,6 +654,38 @@ try {
     await logout();
   });
 
+  await step('версії застосунку: власник публікує обов’язкову, пристрій зі старою версією позначено', async () => {
+    q(`update devices set app_platform = 'android', app_version_code = 3, app_version_name = '0.1.0' where id = '${e2eDevice}'`);
+    await login(stack.users.zav!);
+    await nav('Пристрої');
+    await page.getByText('Жодної версії ще не опубліковано.').waitFor();
+    if (await page.getByRole('button', { name: 'Опублікувати' }).count()) throw new Error('завідувач бачить публікацію версій');
+    await logout();
+
+    await login(stack.users.owner!);
+    await nav('Пристрої');
+    const form = page.getByRole('form', { name: 'Нова версія' });
+    await form.getByLabel('або посилання на APK').fill('https://example.test/wms-sklad-0.2.0-5.apk');
+    await form.getByLabel('Номер збирання').fill('5');
+    await form.getByLabel('Версія', { exact: true }).fill('0.2.0');
+    await form.getByLabel('Що нового').fill('Пошук товару');
+    await form.getByLabel(/Обов’язкова/).check();
+    await form.getByRole('button', { name: 'Опублікувати' }).click();
+    await page.getByText(/Опубліковано Android 0\.2\.0 \(5\)/).waitFor();
+    await page.getByRole('row', { name: /e2e.*Android 0\.1\.0 \(3\) · застаріла/ }).waitFor();
+    // Той самий номер удруге — відмова ще до запиту.
+    await form.getByLabel('або посилання на APK').fill('https://example.test/again.apk');
+    await form.getByLabel('Номер збирання').fill('5');
+    await form.getByRole('button', { name: 'Опублікувати' }).click();
+    await page.getByText('Збирання 5 для Android уже опубліковане.').waitFor();
+    // Зняти «обов’язкова» — пристрій лише «є новіша».
+    await page.getByLabel('Обов’язкова: 0.2.0 (5)').click();
+    await page.getByRole('row', { name: /e2e.*Android 0\.1\.0 \(3\) · є новіша/ }).waitFor();
+    expectEq(q(`select version_code || '|' || required from app_releases`), '5|false', 'версія в базі');
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-releases.png`), fullPage: true });
+    await logout();
+  });
+
   await step('власник: новий обліковий запис, скидання пароля, вимкнення', async () => {
     await login(stack.users.owner!);
     await nav('Користувачі');

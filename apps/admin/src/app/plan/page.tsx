@@ -48,11 +48,12 @@ export default function PlanPage() {
   const canEdit = warehouse ? access.canManageWarehouse(warehouse.id) : false;
   const editable = editing && canEdit;
 
-  const reload = useCallback(async () => {
+  /** keepPanels: не перестворювати відкриту панель — введене в неї, поки зберігалось перетягування, не зникає. */
+  const reload = useCallback(async (keepPanels = false) => {
     if (!warehouseId) return;
     try {
       setData(await loadLayout(warehouseId));
-      setPanelVersion((v) => v + 1);
+      if (!keepPanels) setPanelVersion((v) => v + 1);
     } catch (e) {
       setError(humanError(e));
     }
@@ -73,7 +74,7 @@ export default function PlanPage() {
   useOnLiveChange(live, () => void reload(), !editing && !busy);
 
   /** Виконати зміну, показати помилку бази людською мовою, перечитати план. */
-  async function run(fn: () => Promise<unknown>, done?: string) {
+  async function run(fn: () => Promise<unknown>, done?: string, keepPanels = false) {
     setBusy(true);
     setError(undefined);
     setInfo(undefined);
@@ -83,7 +84,7 @@ export default function PlanPage() {
     } catch (e) {
       setError(humanError(e));
     } finally {
-      await reload();
+      await reload(keepPanels);
       setBusy(false);
     }
   }
@@ -131,7 +132,8 @@ export default function PlanPage() {
     const zoneId = zoneAt(storageZones, fp)!.id;
     // Одразу показуємо нове місце, а якщо база відмовить — reload поверне старе.
     setData((d) => d && { ...d, racks: d.racks.map((q) => (q.id === id ? { ...q, x, y, zone_id: zoneId } : q)) });
-    run(() => saveRacks([rackPayload(r, { x, y, zone_id: zoneId })]));
+    // Панель стелажа місця не показує, а введене в неї під час збереження має лишитись.
+    run(() => saveRacks([rackPayload(r, { x, y, zone_id: zoneId })]), undefined, true);
   }
 
   function saveRack(p: RackPayload) {

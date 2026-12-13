@@ -64,13 +64,16 @@ export interface DeviceRow {
   name: string;
   last_seen_at: string | null;
   last_clock_skew_ms: number | null;
+  app_platform: 'android' | 'ios' | null;
+  app_version_code: number | null;
+  app_version_name: string | null;
   users: string[];
   rejected: number;
 }
 
 export async function loadDevices(): Promise<DeviceRow[]> {
   const [devices, links, people, rejected] = await Promise.all([
-    supabase.from('devices').select('id, name, last_seen_at, last_clock_skew_ms').order('last_seen_at', { ascending: false, nullsFirst: false }),
+    supabase.from('devices').select('id, name, last_seen_at, last_clock_skew_ms, app_platform, app_version_code, app_version_name').order('last_seen_at', { ascending: false, nullsFirst: false }),
     supabase.from('device_users').select('device_id, user_id'),
     supabase.from('profiles').select('user_id, full_name'),
     supabase.from('rejected_records').select('device_id'),

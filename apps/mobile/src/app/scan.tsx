@@ -8,6 +8,7 @@ import { Scanner } from '../components/Scanner';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
 import { confirmDialog } from '../lib/confirm';
 import { useScanFeedback } from '../lib/feedback';
+import { UpdateBanner, UpdateGate } from '../lib/app-update';
 import { useApp } from '../state/app';
 
 /** Режими лише для наклейок: увесь скан іде в UnitFlow. */
@@ -31,7 +32,11 @@ export default function ScanScreen() {
   const { user, warehouse, replica } = useApp();
   if (!user) return <Redirect href="/login" />;
   if (!warehouse || !replica) return <Redirect href="/warehouse" />;
-  return <ScanWorkspace key={warehouse.id} warehouseId={warehouse.id} warehouseCode={warehouse.code} replica={replica} />;
+  return (
+    <UpdateGate>
+      <ScanWorkspace key={warehouse.id} warehouseId={warehouse.id} warehouseCode={warehouse.code} replica={replica} />
+    </UpdateGate>
+  );
 }
 
 /** Екран лише показує стан ScanFlow (@wms/core) і передає йому скани й натискання. */
@@ -118,6 +123,7 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
   return (
     <SafeAreaView style={[s.screen, { backgroundColor: flashBg }]} edges={['top', 'bottom']}>
       <StatusBanner />
+      <UpdateBanner />
       <View style={s.modes}>
         {MODES.map((x) => (
           <Pressable

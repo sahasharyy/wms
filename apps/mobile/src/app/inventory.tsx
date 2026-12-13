@@ -8,6 +8,7 @@ import { Scanner } from '../components/Scanner';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
 import { confirmDialog } from '../lib/confirm';
 import { useScanFeedback } from '../lib/feedback';
+import { UpdateBanner, UpdateGate } from '../lib/app-update';
 import { useApp } from '../state/app';
 
 const FLASH_MS = 500;
@@ -16,7 +17,11 @@ export default function InventoryScreen() {
   const { user, warehouse, replica } = useApp();
   if (!user) return <Redirect href="/login" />;
   if (!warehouse || !replica) return <Redirect href="/warehouse" />;
-  return <InventoryWorkspace key={warehouse.id} warehouseId={warehouse.id} replica={replica} />;
+  return (
+    <UpdateGate>
+      <InventoryWorkspace key={warehouse.id} warehouseId={warehouse.id} replica={replica} />
+    </UpdateGate>
+  );
 }
 
 /** Інвентаризація: екран лише показує стан InventoryFlow (@wms/core) і передає йому скани. */
@@ -83,6 +88,7 @@ function InventoryWorkspace({ warehouseId, replica }: { warehouseId: UUID; repli
   return (
     <SafeAreaView style={[s.screen, { backgroundColor: flashBg }]} edges={['bottom']}>
       <StatusBanner />
+      <UpdateBanner />
       <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
         <Card>
           <Text style={s.label}>Завдання</Text>
