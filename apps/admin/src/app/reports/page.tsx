@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { stockByProduct, turnoverByProduct, type ProductStock, type Turnover } from '@wms/core';
+import { stockByProduct, turnoverByProduct, productMatchesQuery, type ProductStock, type Turnover } from '@wms/core';
 import { Button, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { WarehouseSelect, useWarehouseChoice } from '@/components/WarehouseSelect';
 import { loadAllWarehouses } from '@/lib/documents';
@@ -73,7 +73,7 @@ export default function ReportsPage() {
     const q = filter.trim().toLowerCase();
     if (!q) return true;
     const p = products.get(productId);
-    return !!p && (p.sku.toLowerCase().includes(q) || p.name.toLowerCase().includes(q));
+    return !!p && productMatchesQuery(p, q);
   };
   const sku = (id: string) => products.get(id)?.sku ?? '?';
   const name = (id: string) => products.get(id)?.name ?? '';

@@ -1,4 +1,5 @@
 import { balanceKey, type BalanceKey } from './balances';
+import { findBySku } from './sku';
 import type { BinRow, Change, CountedBinRow, DiscrepancyRow, DocumentLineRow, DocumentRow, DocumentTotalRow, DocumentType, PackUnitRow, ProductRow, ReservationRow, SyncTable, UnitLabelRow, UUID, ZoneType } from './types';
 import type { PlacedBin, RackPlace } from './putaway';
 
@@ -179,7 +180,7 @@ export class MemoryReplica implements Replica {
     // той самий код, що й нова. Беремо активну, а неактивну — лише якщо іншої немає (скан скаже, що вона вимкнена).
     const bins = this.rows<BinRow>('bins').filter((b) => b.warehouse_id === warehouseId && b.code.toUpperCase() === t);
     const bin = bins.find((b) => b.is_active) ?? bins[0];
-    const product = this.rows<ProductRow>('products').find((p) => p.sku.toUpperCase() === t);
+    const product = findBySku(this.rows<ProductRow>('products'), t);
     return { bin, product };
   }
 }

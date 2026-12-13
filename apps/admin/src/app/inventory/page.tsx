@@ -1,5 +1,6 @@
 'use client';
 
+import { findBySku } from '@wms/core';
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Dialog, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { DiscrepancyTable } from '@/components/DiscrepancyTable';
@@ -220,15 +221,15 @@ function CreateDialog({
     setError(undefined);
     let productIds: string[] = [];
     if (kind === 'products') {
-      const bySku = new Map([...products.values()].map((p) => [p.sku.toLowerCase(), p.id]));
+      const all = [...products.values()];
       const wanted = skus
         .split(/[\s,;]+/)
         .map((x) => x.trim())
         .filter(Boolean);
-      const unknown = wanted.filter((s) => !bySku.has(s.toLowerCase()));
+      const unknown = wanted.filter((s) => !findBySku(all, s));
       if (!wanted.length) return setError('Вкажіть хоча б один артикул');
       if (unknown.length) return setError(`Невідомі артикули: ${unknown.join(', ')}`);
-      productIds = wanted.map((s) => bySku.get(s.toLowerCase())!);
+      productIds = [...new Set(wanted.map((s) => findBySku(all, s)!.id))];
     }
     setBusy(true);
     try {

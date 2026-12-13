@@ -6,7 +6,7 @@ export async function loadProducts(): Promise<Product[]> {
   return fetchAll<Product>((from, to) =>
     supabase
       .from('products')
-      .select('id, sku, name, base_unit, label, external_id, is_active, storage_type, pack_units(id, product_id, name, factor, label, is_active)')
+      .select('id, sku, old_skus, name, base_unit, label, external_id, is_active, storage_type, pack_units(id, product_id, name, factor, label, is_active)')
       .order('sku')
       .range(from, to),
   );

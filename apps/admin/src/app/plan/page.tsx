@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { contains, findFreeSpot, freeCode, nextRackCode, overlaps, rackFootprint, zoneAt, DEFAULT_BIN_PATTERN, type Rect } from '@wms/core';
+import { contains, findFreeSpot, freeCode, nextRackCode, overlaps, rackFootprint, productMatchesQuery, zoneAt, DEFAULT_BIN_PATTERN, type Rect } from '@wms/core';
 import { labelItems } from '@wms/labels';
 import { BinDetails } from '@/components/layout/BinDetails';
 import type { Selection } from '@/components/layout/PlanCanvas';
@@ -93,7 +93,7 @@ export default function PlanPage() {
   const search = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!data || q.length < 2) return null;
-    const lines = data.stock.filter((s) => s.qty !== 0 && (s.products.sku.toLowerCase().includes(q) || s.products.name.toLowerCase().includes(q)));
+    const lines = data.stock.filter((s) => s.qty !== 0 && productMatchesQuery(s.products, q));
     return { products: new Set(lines.map((l) => l.product_id)), bins: new Set(lines.map((l) => l.bin_id)), lines };
   }, [data, query]);
 

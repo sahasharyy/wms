@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { defaultLabelCounts, expandLabelCounts, lineStatus, type LabelCount } from '@wms/core';
+import { defaultLabelCounts, expandLabelCounts, lineStatus, findBySku, type LabelCount } from '@wms/core';
 import { SHEETS, type LabelItem, type SheetId } from '@wms/labels';
 import { Button, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import {
@@ -418,9 +418,9 @@ function AddLine({ products, taken, qtyRequired, onAdd }: { products: Product[];
 
   function add() {
     const sku = text.split(' · ')[0]!.trim().toLowerCase();
-    const p = options.find((o) => o.sku.toLowerCase() === sku);
+    const p = findBySku(options, sku);
     if (!p) {
-      setHint(products.some((o) => o.sku.toLowerCase() === sku && taken.has(o.id)) ? 'Цей товар уже в документі' : 'Виберіть товар зі списку (артикул)');
+      setHint(findBySku(products.filter((o) => taken.has(o.id)), sku) ? 'Цей товар уже в документі' : 'Виберіть товар зі списку (артикул)');
       return;
     }
     if (qtyRequired && !/^[1-9]\d{0,7}$/.test(qty.trim())) {

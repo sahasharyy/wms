@@ -63,6 +63,8 @@ a.btn { text-decoration: none; display: inline-block; }
 .field { display: grid; gap: 0.25rem; }
 .field-label { font-size: 0.85rem; color: var(--muted); }
 .field-hint { font-size: 0.8rem; color: var(--muted); }
+.btn-link { background: none; border: 0; padding: 0 0.15rem; cursor: pointer; color: var(--muted); font: inherit; }
+.btn-link:hover { color: var(--danger); }
 input, select, textarea { font: inherit; padding: 0.45rem 0.6rem; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); min-width: 0; }
 input:focus, select:focus, textarea:focus, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 

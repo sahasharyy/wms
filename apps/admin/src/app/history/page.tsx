@@ -1,5 +1,6 @@
 'use client';
 
+import { productMatchesQuery } from '@wms/core';
 import { useEffect, useMemo, useState } from 'react';
 import { Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { WarehouseSelect, useWarehouseChoice } from '@/components/WarehouseSelect';
@@ -50,7 +51,7 @@ export default function HistoryPage() {
     const q = filter.trim().toLowerCase();
     if (!q) return true;
     const p = products.get(r.product_id);
-    return (!!p && (p.sku.toLowerCase().includes(q) || p.name.toLowerCase().includes(q))) || (r.unit_labels?.label.toLowerCase().includes(q) ?? false);
+    return (!!p && productMatchesQuery(p, q)) || (r.unit_labels?.label.toLowerCase().includes(q) ?? false);
   };
   const arrivals = useMemo(() => (flows?.arrivals ?? []).filter(match), [flows, filter, products]);
   const departures = useMemo(() => (flows?.departures ?? []).filter(match), [flows, filter, products]);

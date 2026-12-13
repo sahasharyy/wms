@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Redirect, router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ScanFlow, UnitFlow, balanceKey, type UnitCard, type UnitMode, documentFitsMode, liveDocumentProgress, unsyncedMovements, type DocumentRow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
+import { ScanFlow, UnitFlow, balanceKey, skuWithHistory, type UnitCard, type UnitMode, documentFitsMode, liveDocumentProgress, unsyncedMovements, type DocumentRow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
 import type { SqliteReplica } from '@wms/local-db';
 import { Scanner } from '../components/Scanner';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
@@ -568,7 +568,7 @@ function ProductLine({ product }: { product: ProductRow }) {
   return (
     <View>
       <Text style={s.big}>{product.name}</Text>
-      <Text style={s.muted}>SKU {product.sku}</Text>
+      <Text style={s.muted}>SKU {skuWithHistory(product)}</Text>
     </View>
   );
 }

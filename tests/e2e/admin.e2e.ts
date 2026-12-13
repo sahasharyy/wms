@@ -223,6 +223,28 @@ try {
       'стара упаковка деактивована, нова з новою міткою',
     );
     expectEq(q(`select count(*) from products where sku = 'E2E-2'`), '1', 'новий товар');
+
+    // Перейменування колонкою «Старий артикул»: товар той самий, старий артикул лишається за ним.
+    const label2 = q(`select label from products where sku = 'E2E-2'`);
+    writeFileSync(file, buildXlsx([['Артикул', 'Старий артикул', 'Назва'], ['E2E-2N', 'E2E-2', 'Другий тестовий']]));
+    await nav('Товари');
+    await page.getByRole('link', { name: 'Імпорт з Excel' }).click();
+    await page.getByLabel('Файл Excel').setInputFiles(file);
+    await page.getByText('змінено: артикул E2E-2 → E2E-2N').waitFor();
+    await page.getByRole('button', { name: 'Імпортувати' }).click();
+    await page.getByText('Імпорт записано.').waitFor();
+    expectEq(q(`select sku || '|' || array_to_string(old_skus, ',') from products where label = '${label2}'`), 'E2E-2N|E2E-2', 'перейменовано зі старим артикулом');
+    // Пошук у списку за старим артикулом; у картці старий артикул можна прибрати.
+    await nav('Товари');
+    await page.getByPlaceholder(/Пошук/).fill('e2e-2');
+    await page.getByRole('row', { name: /E2E-2N.*раніше: E2E-2/ }).waitFor();
+    await page.getByRole('link', { name: 'E2E-2N' }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.getByRole('button', { name: 'Прибрати попередній артикул E2E-2' }).click();
+    await dlg.getByRole('button', { name: 'Зберегти' }).click();
+    for (let i = 0; i < 30 && q(`select cardinality(old_skus) from products where label = '${label2}'`) !== '0'; i++) await page.waitForTimeout(100);
+    expectEq(q(`select cardinality(old_skus) from products where label = '${label2}'`), '0', 'попередній артикул прибрано');
+    await page.getByPlaceholder(/Пошук/).fill('');
   });
 
   await step('план: нова зона і новий стелаж', async () => {

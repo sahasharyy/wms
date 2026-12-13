@@ -5,7 +5,7 @@
 // тож підійде і вивантаження з BAS, і таблиця, зроблена вручну. Сервер (import_products) перевіряє
 // все ще раз; тут ловимо те, що видно без бази, щоб показати помилки до відправки.
 
-export type ImportField = 'sku' | 'name' | 'base_unit' | 'external_id' | 'pack_name' | 'pack_factor';
+export type ImportField = 'sku' | 'old_sku' | 'name' | 'base_unit' | 'external_id' | 'pack_name' | 'pack_factor';
 
 export interface ImportPack {
   name: string;
@@ -16,6 +16,8 @@ export interface ImportRow {
   /** Номер рядка в Excel (з 1), щоб користувач знайшов його у файлі. */
   row: number;
   sku: string;
+  /** Старий артикул: товар із ним перейменовується на sku, старий лишається серед попередніх. */
+  old_sku?: string;
   name: string;
   base_unit?: string;
   external_id?: string;
@@ -31,13 +33,14 @@ export interface ParsedImport {
   rows: ImportRow[];
   issues: ImportIssue[];
   /** Яка колонка файла (з 0) якому полю відповідає; для упаковок — пари назва + кількість. */
-  columns: { sku: number; name: number; base_unit?: number; external_id?: number; packs: Array<{ name: number; factor: number }> };
+  columns: { sku: number; old_sku?: number; name: number; base_unit?: number; external_id?: number; packs: Array<{ name: number; factor: number }> };
   /** Заголовки, які не розпізнано: показуємо, щоб користувач бачив, що їх проігноровано. */
   ignored: string[];
 }
 
 const ALIASES: Record<ImportField, string[]> = {
-  sku: ['артикул', 'sku', 'код товару', 'код', 'article'],
+  sku: ['артикул', 'sku', 'код товару', 'код', 'article', 'новий артикул'],
+  old_sku: ['старий артикул', 'попередній артикул', 'колишній артикул', 'old sku', 'old_sku'],
   name: ['назва', 'найменування', 'назва товару', 'товар', 'name'],
   base_unit: ['одиниця', 'од', 'од.', 'одиниця виміру', 'од. виміру', 'unit', 'base_unit'],
   external_id: ['зовнішній код', 'код bas', 'код 1с', 'код 1c', 'external_id', 'external id'],
@@ -90,7 +93,7 @@ export function parseProductSheet(sheet: unknown[][]): ParsedImport {
   if (headerAt < 0) throw new ImportFormatError('Файл порожній');
   const header = sheet[headerAt]!;
 
-  const single: Partial<Record<'sku' | 'name' | 'base_unit' | 'external_id', number>> = {};
+  const single: Partial<Record<'sku' | 'old_sku' | 'name' | 'base_unit' | 'external_id', number>> = {};
   const packCols = new Map<number, { name?: number; factor?: number }>();
   const ignored: string[] = [];
   header.forEach((raw, col) => {
@@ -125,7 +128,7 @@ export function parseProductSheet(sheet: unknown[][]): ParsedImport {
     packs.push({ name: pair.name, factor: pair.factor });
   }
 
-  const columns: ParsedImport['columns'] = { sku: single.sku!, name: single.name!, base_unit: single.base_unit, external_id: single.external_id, packs };
+  const columns: ParsedImport['columns'] = { sku: single.sku!, old_sku: single.old_sku, name: single.name!, base_unit: single.base_unit, external_id: single.external_id, packs };
   const rows: ImportRow[] = [];
   const issues: ImportIssue[] = [];
   const firstRowBySku = new Map<string, number>();
@@ -138,10 +141,14 @@ export function parseProductSheet(sheet: unknown[][]): ParsedImport {
     const name = at(columns.name);
     if (!sku) issues.push({ row: rowNo, message: 'Порожній артикул' });
     if (!name) issues.push({ row: rowNo, message: 'Порожня назва' });
-    if (sku) {
-      const first = firstRowBySku.get(sku.toUpperCase());
-      if (first !== undefined) issues.push({ row: rowNo, message: `Артикул ${sku} уже є в рядку ${first}` });
-      else firstRowBySku.set(sku.toUpperCase(), rowNo);
+    const oldSku = at(columns.old_sku);
+    // Старий артикул, що збігається з новим, — не перейменування.
+    const renamed = oldSku && oldSku.toUpperCase() !== sku.toUpperCase() ? oldSku : '';
+    for (const code of [sku, renamed]) {
+      if (!code) continue;
+      const first = firstRowBySku.get(code.toUpperCase());
+      if (first !== undefined) issues.push({ row: rowNo, message: `Артикул ${code} уже є в рядку ${first}` });
+      else firstRowBySku.set(code.toUpperCase(), rowNo);
     }
 
     const rowPacks: ImportPack[] = [];
@@ -157,7 +164,7 @@ export function parseProductSheet(sheet: unknown[][]): ParsedImport {
 
     const unit = at(columns.base_unit);
     const ext = at(columns.external_id);
-    rows.push({ row: rowNo, sku, name, ...(unit ? { base_unit: unit } : {}), ...(ext ? { external_id: ext } : {}), packs: rowPacks });
+    rows.push({ row: rowNo, sku, ...(renamed ? { old_sku: renamed } : {}), name, ...(unit ? { base_unit: unit } : {}), ...(ext ? { external_id: ext } : {}), packs: rowPacks });
   });
 
   if (rows.length === 0) throw new ImportFormatError('У файлі немає рядків з товарами під заголовками');

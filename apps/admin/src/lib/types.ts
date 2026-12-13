@@ -27,6 +27,8 @@ export interface Product {
   label: string;
   external_id: string | null;
   is_active: boolean;
+  /** Попередні артикули: пошук, імпорт і телефон знаходять товар і за ними. */
+  old_skus: string[];
   /** Поштучно (наклейка на кожну штуку) чи в коробці (наклейка на коробку). */
   storage_type: 'piece' | 'box';
   pack_units: PackUnit[];

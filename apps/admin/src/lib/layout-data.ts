@@ -46,7 +46,7 @@ export interface StockLine {
   product_id: string;
   bin_id: string;
   qty: number;
-  products: { sku: string; name: string; base_unit: string };
+  products: { sku: string; name: string; base_unit: string; old_skus: string[] };
 }
 
 export interface LayoutData {
@@ -86,7 +86,7 @@ export async function loadLayout(warehouseId: string): Promise<LayoutData> {
     ),
     fetchAll<StockLine>((f, t) =>
       // Вкладений many-to-one PostgREST віддає об'єктом; без схеми типів supabase-js вважає його масивом.
-      supabase.from('stock_balances').select('product_id, bin_id, qty, products(sku, name, base_unit)').eq('warehouse_id', warehouseId).neq('qty', 0).range(f, t).returns<StockLine[]>(),
+      supabase.from('stock_balances').select('product_id, bin_id, qty, products(sku, name, base_unit, old_skus)').eq('warehouse_id', warehouseId).neq('qty', 0).range(f, t).returns<StockLine[]>(),
     ),
   ]);
   return {

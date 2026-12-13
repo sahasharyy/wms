@@ -161,6 +161,8 @@ export interface ProductRow {
   base_unit: string;
   label: string;
   is_active: boolean;
+  /** Попередні артикули (після перейменування); пошук і ручне введення знаходять товар і за ними. */
+  old_skus?: string[];
   /** Як зберігається: кожна штука з наклейкою чи коробка з наклейкою. */
   storage_type?: StorageType;
 }

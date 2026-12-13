@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SheetId } from '@wms/labels';
+import { productMatchesQuery } from '@wms/core';
 import { ProductDialog } from '@/components/products/ProductDialog';
 import { Button, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { humanError } from '@/lib/errors';
@@ -31,7 +32,7 @@ export default function ProductsPage() {
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (products ?? []).filter(
-      (p) => (showInactive || p.is_active) && (!q || p.sku.toLowerCase().includes(q) || p.name.toLowerCase().includes(q) || p.label === q.toUpperCase()),
+      (p) => (showInactive || p.is_active) && (!q || productMatchesQuery(p, q) || p.label === q.toUpperCase()),
     );
   }, [products, query, showInactive]);
 
@@ -164,6 +165,7 @@ export default function ProductsPage() {
                       p.sku
                     )}
                     {p.is_active ? null : <span className="badge"> деактивований</span>}
+                    {p.old_skus.length ? <div className="muted">раніше: {p.old_skus.join(', ')}</div> : null}
                   </td>
                   <td>{p.name}</td>
                   <td>{p.base_unit}</td>

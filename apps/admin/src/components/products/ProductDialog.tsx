@@ -14,6 +14,8 @@ import type { PackUnit, Product } from '@/lib/types';
  */
 export function ProductDialog({ product, onClose, onSaved }: { product: Product | null; onClose(): void; onSaved(): void }) {
   const [sku, setSku] = useState(product?.sku ?? '');
+  const [oldSkus, setOldSkus] = useState<string[]>(product?.old_skus ?? []);
+  const [newOld, setNewOld] = useState('');
   const [name, setName] = useState(product?.name ?? '');
   const [unit, setUnit] = useState(product?.base_unit ?? 'шт');
   const [ext, setExt] = useState(product?.external_id ?? '');
@@ -38,9 +40,11 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
     }
   }
 
+  const renamed = !!product && sku.trim() !== '' && sku.trim().toUpperCase() !== product.sku.toUpperCase();
+
   async function save(e: FormEvent) {
     e.preventDefault();
-    const row = { sku: sku.trim(), name: name.trim(), base_unit: unit.trim() || 'шт', external_id: ext.trim() || null, storage_type: storage };
+    const row = { sku: sku.trim(), old_skus: oldSkus, name: name.trim(), base_unit: unit.trim() || 'шт', external_id: ext.trim() || null, storage_type: storage };
     const ok = product
       ? await run(() => supabase.from('products').update(row).eq('id', product.id).select('id'))
       : await run(() => supabase.from('products').insert(row).select('id'));
@@ -83,9 +87,49 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
     <Dialog open title={product ? `Товар ${product.sku}` : 'Новий товар'} onClose={onClose}>
       <form className="stack" onSubmit={save}>
         {error ? <Notice kind="error">{error}</Notice> : null}
-        <Field label="Артикул (SKU)" hint={product ? 'Змінюється лише людиночитний текст; QR на етикетках лишається дійсним' : undefined}>
+        <Field
+          label="Артикул (SKU)"
+          hint={
+            product && renamed
+              ? `Попередній артикул ${product.sku} збережеться за цим товаром: пошук, імпорт і телефон знаходитимуть товар за обома. QR на етикетках лишається дійсним`
+              : product
+                ? 'Змінюється лише людиночитний текст; QR на етикетках лишається дійсним'
+                : undefined
+          }
+        >
           <input required value={sku} onChange={(e) => setSku(e.target.value)} />
         </Field>
+        {product ? (
+          <div className="stack" aria-label="Попередні артикули">
+            <span className="field-label">Попередні артикули</span>
+            {oldSkus.length === 0 ? <span className="muted">Немає</span> : null}
+            <div className="row">
+              {oldSkus.map((o) => (
+                <span key={o} className="badge">
+                  <span className="mono">{o}</span>{' '}
+                  <button type="button" className="btn-link" aria-label={`Прибрати попередній артикул ${o}`} onClick={() => setOldSkus((l) => l.filter((x) => x !== o))}>
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+            <div className="row">
+              <input value={newOld} onChange={(e) => setNewOld(e.target.value)} placeholder="Ще один старий артикул" aria-label="Додати попередній артикул" />
+              <Button
+                type="button"
+                disabled={!newOld.trim()}
+                onClick={() => {
+                  const v = newOld.trim();
+                  if (v && !oldSkus.some((x) => x.toUpperCase() === v.toUpperCase())) setOldSkus((l) => [...l, v]);
+                  setNewOld('');
+                }}
+              >
+                До списку
+              </Button>
+            </div>
+            <span className="field-hint">Зміни списку зберігаються кнопкою «Зберегти».</span>
+          </div>
+        ) : null}
         <Field label="Назва">
           <input required value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
