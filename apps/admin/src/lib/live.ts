@@ -4,6 +4,7 @@
 // (RPC warehouse_change_marker, міграція 0015). Номер змінився — version росте, і сторінка
 // перечитує свої дані без спінера. Прихована вкладка не опитує; повернення на неї — перевірка одразу.
 import { useEffect, useRef, useState } from 'react';
+import { useSession } from './session';
 import { supabase } from './supabase';
 
 export const LIVE_INTERVAL_MS = 10_000;
@@ -18,7 +19,9 @@ export interface Live {
 }
 
 export function useLive(warehouseIds: readonly string[]): Live {
-  const key = warehouseIds.filter(Boolean).join(',');
+  // Лише склади з сесії (видимі користувачу): чужий склад RPC відхилив би з 403.
+  const { warehouses } = useSession();
+  const key = warehouseIds.filter((id) => !!id && warehouses.some((w) => w.id === id)).join(',');
   const [live, setLive] = useState<Live>({ version: 0, checkedAt: null, offline: false });
   const last = useRef<string | null>(null);
 

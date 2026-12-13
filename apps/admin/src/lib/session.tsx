@@ -14,6 +14,7 @@ interface SessionState {
   profile: Profile | null;
   myRoles: UserWarehouse[];
   /** Склади, які користувач бачить (RLS: усі для глобальних ролей, інакше свої). */
+  /** Склади, з якими користувач працює (видимі йому за RLS): для власника й менеджера з продажу — усі. */
   warehouses: Warehouse[];
   access: AdminAccess;
   reload(): Promise<void>;
@@ -47,9 +48,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       ]);
       const failed = p.error ?? r.error ?? w.error;
       if (failed) throw failed;
+      const roles = (r.data ?? []) as UserWarehouse[];
+      // Назви всіх складів видно кожному (RLS), але працювати можна лише з тими, які користувач бачить:
+      // глобальні ролі — усі, решта — склади зі своєю роллю (дзеркало can_read_warehouse).
+      const readsAll = !!p.data?.is_active && !!p.data.global_role;
+      const mine = new Set(roles.map((x) => x.warehouse_id));
       setProfile(p.data);
-      setMyRoles((r.data ?? []) as UserWarehouse[]);
-      setWarehouses((w.data ?? []) as Warehouse[]);
+      setMyRoles(roles);
+      setWarehouses(((w.data ?? []) as Warehouse[]).filter((x) => readsAll || mine.has(x.id)));
       setStatus('ready');
     } catch (e) {
       setError(humanError(e));
