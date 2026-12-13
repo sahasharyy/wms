@@ -29,8 +29,8 @@ export interface Product {
   is_active: boolean;
   /** Попередні артикули: пошук, імпорт і телефон знаходять товар і за ними. */
   old_skus: string[];
-  /** Поштучно (наклейка на кожну штуку) чи в коробці (наклейка на коробку). */
-  storage_type: 'piece' | 'box';
+  /** Поштучно (наклейка на кожну штуку), в коробці (наклейка на коробку) чи ще не вибрано (null). */
+  storage_type: 'piece' | 'box' | null;
   pack_units: PackUnit[];
 }
 

@@ -145,6 +145,7 @@ export default function ProductsPage() {
                 <th>Артикул</th>
                 <th>Назва</th>
                 <th>Од.</th>
+                <th>Зберігання</th>
                 <th>Упаковки</th>
                 <th>Мітка</th>
                 <th>Зовнішній код</th>
@@ -169,6 +170,7 @@ export default function ProductsPage() {
                   </td>
                   <td>{p.name}</td>
                   <td>{p.base_unit}</td>
+                  <td>{p.storage_type === 'box' ? 'у коробці' : p.storage_type === 'piece' ? 'поштучно' : <span className="muted">не вибрано</span>}</td>
                   <td>
                     {p.pack_units
                       .filter((u) => u.is_active)

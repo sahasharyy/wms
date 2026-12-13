@@ -9,6 +9,7 @@ async function setup() {
   const keeper = await createUser(db, { warehouses: [[k1.warehouseId, 'storekeeper']] });
   const [piece, box] = k1.products as [string, string];
   await db.query(`update products set storage_type = 'box' where id = $1`, [box]);
+  await db.query(`update products set storage_type = 'piece' where id = $1`, [piece]);
   const device = crypto.randomUUID();
   let seq = 0;
   const push = async (moves: Array<{ product: string; from: string | null; to: string | null; qty: number; unit?: string; reason?: string }>) => {

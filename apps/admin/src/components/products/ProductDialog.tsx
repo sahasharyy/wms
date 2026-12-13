@@ -19,7 +19,7 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
   const [name, setName] = useState(product?.name ?? '');
   const [unit, setUnit] = useState(product?.base_unit ?? 'шт');
   const [ext, setExt] = useState(product?.external_id ?? '');
-  const [storage, setStorage] = useState<'piece' | 'box'>(product?.storage_type ?? 'piece');
+  const [storage, setStorage] = useState<'piece' | 'box' | ''>(product?.storage_type ?? '');
   const [packs, setPacks] = useState<PackUnit[]>(product?.pack_units ?? []);
   const [newPack, setNewPack] = useState({ name: '', factor: '' });
   const [busy, setBusy] = useState(false);
@@ -44,7 +44,7 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    const row = { sku: sku.trim(), old_skus: oldSkus, name: name.trim(), base_unit: unit.trim() || 'шт', external_id: ext.trim() || null, storage_type: storage };
+    const row = { sku: sku.trim(), old_skus: oldSkus, name: name.trim(), base_unit: unit.trim() || 'шт', external_id: ext.trim() || null, storage_type: storage || null };
     const ok = product
       ? await run(() => supabase.from('products').update(row).eq('id', product.id).select('id'))
       : await run(() => supabase.from('products').insert(row).select('id'));
@@ -143,14 +143,22 @@ export function ProductDialog({ product, onClose, onSaved }: { product: Product 
         </div>
         <Field
           label="Тип зберігання"
-          hint={storage === 'box' ? 'Наклейка на кожну коробку; кількість у коробці вводиться на телефоні при першому скануванні' : 'Наклейка на кожну штуку'}
+          hint={
+            storage === 'box'
+              ? 'Наклейка на кожну коробку; кількість у коробці вводиться на телефоні при першому скануванні'
+              : storage === 'piece'
+                ? 'Наклейка на кожну штуку'
+                : 'Унікальні наклейки друкуються після вибору типу; облік за етикеткою товару працює і без нього'
+          }
         >
-          <select value={storage} onChange={(e) => setStorage(e.target.value as 'piece' | 'box')}>
+          <select value={storage} onChange={(e) => setStorage(e.target.value as 'piece' | 'box' | '')}>
+            <option value="">Не вибрано</option>
             <option value="piece">Поштучно</option>
             <option value="box">У коробці</option>
           </select>
         </Field>
-        {product ? <UnitLabelsPrint product={{ ...product, storage_type: storage }} disabled={busy || storage !== product.storage_type} /> : null}
+        {product && storage && storage === product.storage_type ? <UnitLabelsPrint product={{ ...product, storage_type: storage }} disabled={busy} /> : null}
+        {product && storage && storage !== product.storage_type ? <span className="muted">Збережіть тип зберігання, щоб друкувати наклейки.</span> : null}
         {product ? (
           <div className="muted">
             Мітка QR: <span className="mono">P:{product.label}</span>

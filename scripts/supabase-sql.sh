@@ -6,10 +6,10 @@
 # перевірки — у відкочених транзакціях (DO-блок, що закінчується raise exception 'ROLLBACK-OK …').
 set -euo pipefail
 REF=${SUPABASE_PROJECT_REF:-hjlottenbucaerfnhpby}
+# Тіло запиту йде через stdin: великий SQL (імпорт тисяч рядків) не влазить в аргументи curl.
 if [ -f "$1" ]; then
-  BODY=$(python3 -c 'import json,sys; print(json.dumps({"query": open(sys.argv[1]).read()}))' "$1")
+  python3 -c 'import json,sys; print(json.dumps({"query": open(sys.argv[1]).read()}))' "$1"
 else
-  BODY=$(python3 -c 'import json,sys; print(json.dumps({"query": sys.argv[1]}))' "$1")
-fi
-curl -sS -w '\nHTTP %{http_code}\n' -X POST "https://api.supabase.com/v1/projects/$REF/database/query" \
-  -H 'Content-Type: application/json' --data-binary "$BODY"
+  python3 -c 'import json,sys; print(json.dumps({"query": sys.argv[1]}))' "$1"
+fi | curl -sS -w '\nHTTP %{http_code}\n' -X POST "https://api.supabase.com/v1/projects/$REF/database/query" \
+  -H 'Content-Type: application/json' --data-binary @-

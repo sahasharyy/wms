@@ -52,4 +52,15 @@ describe('зміна артикула з історією', () => {
     expect(clash.rows[0].errors[0]).toMatch(/попередній артикул іншого товару/);
     expect(await one(`select string_agg(sku, ',' order by sku) as skus from products where sku not like 'SKU-%'`)).toEqual({ skus: 'A-2,B-1' });
   });
+
+  test('новий товар без типу зберігання; наклейки — лише після вибору; «Старий артикул» нового товару зберігається', async () => {
+    const { db, manager, one } = await setup();
+    const res = await rpc(db, manager, 'import_products', { p_rows: [{ row: 2, sku: '18300', old_sku: '19900', name: 'Бойлер' }], p_dry_run: false });
+    expect(res.summary).toMatchObject({ created: 1 });
+    const p = (await one(`select id, storage_type, old_skus from products where sku = '18300'`))!;
+    expect(p).toMatchObject({ storage_type: null, old_skus: ['19900'] });
+    await expect(rpc(db, manager, 'create_unit_labels', { p_product_id: p.id, p_count: 1 })).rejects.toThrow(/storage_type_unset/);
+    await one(`update products set storage_type = 'piece' where id = $1`, [p.id]);
+    expect((await rpc<{ kind: string }>(db, manager, 'create_unit_labels', { p_product_id: p.id, p_count: 1 })).kind).toBe('piece');
+  });
 });
