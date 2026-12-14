@@ -233,7 +233,17 @@ export async function startStack(opts: { port?: number; pgPort?: number; restPor
       }
       if (route === '/user') {
         const account = claims?.sub ? accounts.get(claims.sub) : undefined;
-        return account ? json(res, 200, authUser(account)) : json(res, 401, { msg: 'invalid JWT', code: 'bad_jwt' });
+        if (!account) return json(res, 401, { msg: 'invalid JWT', code: 'bad_jwt' });
+        // Зміна власного пароля (supabase.auth.updateUser): як у Supabase — новий має відрізнятися від старого.
+        if (req.method === 'PUT') {
+          const p = body.length ? JSON.parse(body.toString()) : {};
+          if (p.password !== undefined) {
+            if (String(p.password).length < 6) return json(res, 422, { code: 'weak_password', msg: 'Password should be at least 6 characters.', weak_password: { reasons: ['length'] } });
+            if (String(p.password) === account.password) return json(res, 422, { code: 'same_password', msg: 'New password should be different from the old password.' });
+            account.password = String(p.password);
+          }
+        }
+        return json(res, 200, authUser(account));
       }
       if (route.startsWith('/admin/users')) {
         if (claims?.role !== 'service_role') return json(res, 403, { msg: 'User not allowed', code: 'not_admin' });

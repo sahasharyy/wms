@@ -19,6 +19,7 @@ export default function Index() {
     );
   }
   if (!user) return <Redirect href="/login" />;
+  if (user.mustChangePassword) return <Redirect href="/password" />;
   if (!warehouse) return <Redirect href="/warehouse" />;
   return <Redirect href="/scan" />;
 }

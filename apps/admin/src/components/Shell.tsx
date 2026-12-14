@@ -32,9 +32,12 @@ export function Shell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const path = usePathname();
 
+  const mustChange = s.status === 'ready' && !!s.profile?.must_change_password;
   useEffect(() => {
     if (s.status === 'signed-out' && path !== '/login/') router.replace('/login/');
-  }, [s.status, path, router]);
+    // Тимчасовий пароль від власника: доки не змінено, інші сторінки недоступні.
+    else if (mustChange && path !== '/account/') router.replace('/account/');
+  }, [s.status, path, router, mustChange]);
 
   if (path === '/login/') return <>{children}</>;
   if (!isConfigured) {
@@ -53,13 +56,30 @@ export function Shell({ children }: { children: ReactNode }) {
       </main>
     );
   }
+  if (mustChange && path !== '/account/') return <main className="center"><Spinner /></main>;
+  // Сторінку пароля бачить кожен, хто увійшов, — і комірник, і поки пароль тимчасовий.
+  if (path === '/account/' && (mustChange || !s.access.canUseAdmin)) {
+    return (
+      <main className="center">
+        <div className="stack">
+          {children}
+          <Button variant="ghost" onClick={() => s.signOut()}>
+            Вийти
+          </Button>
+        </div>
+      </main>
+    );
+  }
   if (!s.access.canUseAdmin) {
     return (
       <main className="center">
         <Notice kind="warning">
           Веб-адмінка доступна власнику, завідувачам складу й менеджерам з продажу. Для роботи комірника — мобільний застосунок.
         </Notice>
-        <Button onClick={() => s.signOut()}>Вийти</Button>
+        <div className="row">
+          <Link href="/account/">Змінити пароль</Link>
+          <Button onClick={() => s.signOut()}>Вийти</Button>
+        </div>
       </main>
     );
   }
@@ -88,6 +108,9 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="me">
           <div className="me-name">{s.profile?.full_name || s.session?.user.email}</div>
           <div className="muted">{role}</div>
+          <Link href="/account/" className={path.startsWith('/account/') ? 'active' : undefined}>
+            Змінити пароль
+          </Link>
           <Button variant="ghost" onClick={() => s.signOut()}>
             Вийти
           </Button>

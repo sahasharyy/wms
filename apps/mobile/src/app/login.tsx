@@ -16,8 +16,9 @@ export default function Login() {
     setBusy(true);
     setError(null);
     try {
-      await login(email, password);
-      router.replace(warehouse && user?.email === email.trim() ? '/scan' : '/warehouse');
+      const me = await login(email, password);
+      if (me.mustChangePassword) router.replace('/password');
+      else router.replace(warehouse && user?.email === email.trim() ? '/scan' : '/warehouse');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

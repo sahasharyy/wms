@@ -6,6 +6,7 @@ import {
   Outbox,
   SyncClient,
   localBalances,
+  passwordErrorText,
   uuidv7,
   type BalanceKey,
   type BinCountDraft,
@@ -22,6 +23,8 @@ export interface LocalUser {
   id: UUID;
   email: string;
   name: string;
+  /** Пароль видав власник: до зміни застосунок показує лише екран зміни пароля. */
+  mustChangePassword?: boolean;
 }
 
 export interface LocalWarehouse {
@@ -55,7 +58,10 @@ interface Ctx {
   balances: Map<BalanceKey, number>;
   /** Зростає після кожного застосування змін із сервера: залежність для обчислень над реплікою. */
   replicaVersion: number;
-  login(email: string, password: string): Promise<void>;
+  /** Повертає користувача, щоб екран входу знав, куди перейти далі. */
+  login(email: string, password: string): Promise<LocalUser>;
+  /** Перевіряє поточний пароль повторним входом і задає новий; потребує мережі. */
+  changePassword(current: string, next: string): Promise<void>;
   logout(force?: boolean): Promise<void>;
   listWarehouses(): Promise<LocalWarehouse[]>;
   chooseWarehouse(w: LocalWarehouse): Promise<void>;
@@ -222,8 +228,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
             'Спершу увійдіть під ним і дочекайтеся синхронізації.',
         );
       }
-      const { data: profile } = await supabase.from('profiles').select('full_name').eq('user_id', data.user.id).maybeSingle();
-      const next: LocalUser = { id: data.user.id, email: data.user.email ?? email, name: profile?.full_name ?? '' };
+      const { data: profile } = await supabase.from('profiles').select('full_name, must_change_password')
+        .eq('user_id', data.user.id)
+        .maybeSingle();
+      const next: LocalUser = {
+        id: data.user.id,
+        email: data.user.email ?? email,
+        name: profile?.full_name ?? '',
+        mustChangePassword: !!profile?.must_change_password,
+      };
       if (prev && prev.id !== next.id) {
         await core.replica.reset();
         await setJson(core.db, 'warehouse', null);
@@ -237,6 +250,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
       await supabaseTransport
         .push({ device_id: core.deviceId, device_name: 'mobile', device_clock: new Date().toISOString(), movements: [], bin_counts: [] })
         .catch(() => undefined);
+      return next;
+    },
+    [core],
+  );
+
+  const changePassword = useCallback(
+    async (current: string, next: string) => {
+      const me = userRef.current;
+      if (!core || !me) throw new Error('Спершу увійдіть');
+      const check = await supabase.auth.signInWithPassword({ email: me.email, password: current });
+      if (check.error) throw new Error(passwordErrorText(check.error));
+      const upd = await supabase.auth.updateUser({ password: next });
+      if (upd.error) throw new Error(passwordErrorText(upd.error));
+      const flag = await supabase.rpc('password_changed');
+      if (flag.error) throw new Error(passwordErrorText(flag.error));
+      const updated: LocalUser = { ...me, mustChangePassword: false };
+      await setJson(core.db, 'user', updated);
+      userRef.current = updated;
+      setUser(updated);
     },
     [core],
   );
@@ -330,6 +362,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     balances,
     replicaVersion,
     login,
+    changePassword,
     logout,
     listWarehouses,
     chooseWarehouse,

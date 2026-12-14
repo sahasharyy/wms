@@ -132,6 +132,7 @@ export default function QueueScreen() {
         ListEmptyComponent={<Text style={s.muted}>Черга порожня: усе відправлено й враховано в залишках.</Text>}
       />
       <View style={s.footer}>
+        <BigButton style={s.footerBtn} title="Пароль" variant="secondary" onPress={() => router.push('/password')} />
         <BigButton style={s.footerBtn} title="Змінити склад" variant="secondary" onPress={() => router.push('/warehouse')} />
         <BigButton style={s.footerBtn} title="Вийти" variant="danger" onPress={() => void doLogout(false)} />
       </View>

@@ -199,7 +199,11 @@ async function createAccount(admin: SupabaseClient, req: Extract<AdminUsersReque
   const id = data.user.id;
   try {
     // Профіль уже створив тригер create_profile; ім'я — з user_metadata, роль — тут.
-    const { error: pErr } = await admin.from('profiles').update({ full_name: req.full_name, global_role: req.global_role ?? null, is_active: true }).eq('user_id', id);
+    // Пароль видав власник — тимчасовий: після першого входу користувач задає свій.
+    const { error: pErr } = await admin
+      .from('profiles')
+      .update({ full_name: req.full_name, global_role: req.global_role ?? null, is_active: true, must_change_password: true })
+      .eq('user_id', id);
     if (pErr) throw new HttpError(500, 'server_error', pErr.message);
     if (req.warehouses?.length) {
       const { error: rErr } = await admin.from('user_warehouses').insert(req.warehouses.map((w) => ({ user_id: id, ...w })));
@@ -218,6 +222,9 @@ async function resetPassword(admin: SupabaseClient, req: Extract<AdminUsersReque
   const pass = req.password ?? generatePassword();
   const { error } = await admin.auth.admin.updateUserById(req.user_id, { password: pass });
   if (error) throw authFailure(error, 'Не вдалося змінити пароль');
+  // Новий пароль знає власник — після входу користувач має замінити його своїм.
+  const { error: pErr } = await admin.from('profiles').update({ must_change_password: true }).eq('user_id', req.user_id);
+  if (pErr) throw new HttpError(500, 'server_error', pErr.message);
   return { user_id: req.user_id, password: pass, generated };
 }
 

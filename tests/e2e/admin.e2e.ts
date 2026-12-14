@@ -740,6 +740,27 @@ try {
     if (second === first) throw new Error('пароль не змінився');
     expectEq(second, stack.passwordOf('kom3@wms.test'), 'новий пароль у Auth');
     if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-users.png`) });
+    expectEq(q(`select must_change_password from profiles where full_name = 'Комірник 3'`), 't', 'пароль від власника — тимчасовий');
+    await logout();
+
+    // Перший вхід із виданим паролем: лише сторінка зміни пароля, потім — свій пароль.
+    await login({ id: '', email: 'kom3@wms.test' }, second);
+    await page.getByText('Пароль видав власник').waitFor();
+    const form = page.getByRole('form', { name: 'Зміна пароля' });
+    await form.getByLabel('Поточний пароль').fill('не той');
+    await form.getByLabel('Новий пароль', { exact: true }).fill('Kom3-own-pass');
+    await form.getByLabel('Новий пароль ще раз').fill('Kom3-own-pass');
+    expectHttpErrors++;
+    await form.getByRole('button', { name: 'Змінити пароль' }).click();
+    await form.getByText('Поточний пароль невірний').waitFor();
+    await form.getByLabel('Поточний пароль').fill(second);
+    await form.getByRole('button', { name: 'Змінити пароль' }).click();
+    await page.getByText('Веб-адмінка доступна власнику').waitFor();
+    expectEq(stack.passwordOf('kom3@wms.test'), 'Kom3-own-pass', 'новий пароль у Auth');
+    expectEq(q(`select must_change_password from profiles where full_name = 'Комірник 3'`), 'f', 'позначку знято');
+    await logout();
+    await login(stack.users.owner!);
+    await nav('Користувачі');
 
     await page.getByLabel('Активний: Комірник 3').click();
     for (let i = 0; i < 30 && q(`select is_active from profiles where full_name = 'Комірник 3'`) !== 'f'; i++) await page.waitForTimeout(100);
@@ -747,7 +768,7 @@ try {
     await logout();
 
     expectHttpErrors++;
-    await login({ id: '', email: 'kom3@wms.test' }, second);
+    await login({ id: '', email: 'kom3@wms.test' }, 'Kom3-own-pass');
     await page.getByText('Обліковий запис вимкнено').waitFor();
   });
 

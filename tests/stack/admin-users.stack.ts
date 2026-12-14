@@ -51,12 +51,18 @@ describe('admin-users', () => {
     const id = r.body.user_id;
     expect(rows(`select full_name || '|' || coalesce(global_role::text, '-') || '|' || is_active from public.profiles where user_id = '${id}'`)).toBe('Комірник 3|-|true');
     expect(rows(`select role from public.user_warehouses where user_id = '${id}'`)).toBe('storekeeper');
+    // Пароль видав власник — після входу треба замінити своїм.
+    expect(rows(`select must_change_password from public.profiles where user_id = '${id}'`)).toBe('t');
 
     const s = await login('kom3@wms.test', r.body.password);
     expect(s).not.toBeNull();
     const sb = createClient(stack.url, 'anon-key', { global: { headers: { Authorization: `Bearer ${s!.access_token}` } }, auth: { persistSession: false } });
     const { data } = await sb.from('bins').select('id').eq('warehouse_id', k1());
     expect(data!.length).toBeGreaterThan(0);
+    // Позначку знімає лише сам користувач і лише свою; чужий профіль не змінюється.
+    expect((await sb.rpc('password_changed')).error).toBeNull();
+    expect(rows(`select must_change_password from public.profiles where user_id = '${id}'`)).toBe('f');
+    expect((await sb.from('profiles').update({ must_change_password: false }).eq('user_id', id).select('user_id')).data).toEqual([]);
   });
 
   it('той самий email — 409, нічого не створено', async () => {
@@ -91,6 +97,7 @@ describe('admin-users', () => {
     expect(r).toEqual({ status: 200, body: { user_id: id, password: 'New-pass-123', generated: false } });
     expect(await login('kom3@wms.test', old)).toBeNull();
     expect(await login('kom3@wms.test', 'New-pass-123')).not.toBeNull();
+    expect(rows(`select must_change_password from public.profiles where user_id = '${id}'`)).toBe('t');
     expect((await call(ownerJwt, { action: 'reset_password', user_id: id, password: '1234' })).body.error).toBe('weak_password');
     expect((await call(ownerJwt, { action: 'reset_password', user_id: '00000000-0000-4000-8000-000000000000' })).status).toBe(404);
   });

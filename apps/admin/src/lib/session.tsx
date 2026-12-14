@@ -42,7 +42,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     try {
       const uid = s.user.id;
       const [p, r, w] = await Promise.all([
-        supabase.from('profiles').select('user_id, full_name, global_role, is_active').eq('user_id', uid).maybeSingle<Profile>(),
+        supabase.from('profiles').select('user_id, full_name, global_role, is_active, must_change_password').eq('user_id', uid).maybeSingle<Profile>(),
         supabase.from('user_warehouses').select('user_id, warehouse_id, role').eq('user_id', uid),
         supabase.from('warehouses').select('id, code, name, address, layout_width_m, layout_height_m, is_active').order('code'),
       ]);

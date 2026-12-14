@@ -39,6 +39,8 @@ export interface Profile {
   full_name: string;
   global_role: GlobalRole | null;
   is_active: boolean;
+  /** Пароль видав власник: після входу — лише сторінка зміни пароля. */
+  must_change_password: boolean;
 }
 
 export interface UserWarehouse {
