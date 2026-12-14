@@ -4,13 +4,13 @@
 
 ## Що вже є
 
-Проєкт Pages `wms-admin` в акаунті Cloudflare власника (створено 14.12.2026). Робоча адреса — https://wms-admin-842.pages.dev (гілка `main`). Кожна інша гілка викладається як попередній перегляд на `https://<гілка-через-дефіси>.wms-admin-842.pages.dev`, наприклад `claude-relaxed-curie-p3j2z6.wms-admin-842.pages.dev`.
+Проєкт Pages `wms-admin` в акаунті Cloudflare власника (створено 14.12.2026). Робоча адреса — https://wms-admin-842.pages.dev. До злиття PR робочою гілкою в обох проєктах Pages (`wms-admin`, `wms-sklad`) призначено `claude/relaxed-curie-p3j2z6`, щоб короткі адреси показували актуальну версію; після злиття повернути `main` (Pages → проєкт → Settings → Builds → Production branch, або API) і `PRODUCTION_BRANCH` в `admin-deploy.yml`. Кожна інша гілка викладається як попередній перегляд на `https://<гілка-через-дефіси>.wms-admin-842.pages.dev`, наприклад `claude-relaxed-curie-p3j2z6.wms-admin-842.pages.dev`.
 
 Викладає workflow `.github/workflows/admin-deploy.yml`: на кожен пуш у `main` чи `claude/**`, що змінює адмінку, ядро, етикетки або lock-файл, а також вручну (Actions → «Адмінка на Cloudflare Pages» → Run workflow). Збирання ~2 хвилини; відкриті вкладки адмінки підхоплюють нову версію після перезавантаження сторінки.
 
 ## Склад у браузері (сканер камерою)
 
-Проєкт Pages `wms-sklad` (створено 14.12.2026): веб-версія складського застосунку `apps/mobile` — той самий код, що й APK, з камерою-сканером у браузері телефона (iPhone без TestFlight). Робоча адреса — https://wms-sklad.pages.dev (`main`), гілки — `https://<гілка-через-дефіси>.wms-sklad.pages.dev`. Посилання «Сканер складу» в адмінці веде на адресу тієї ж гілки (`NEXT_PUBLIC_SKLAD_URL` підставляє `admin-deploy.yml`).
+Проєкт Pages `wms-sklad` (створено 14.12.2026): веб-версія складського застосунку `apps/mobile` — той самий код, що й APK, з камерою-сканером у браузері телефона (iPhone без TestFlight). Робоча адреса — https://wms-sklad.pages.dev, гілки — `https://<гілка-через-дефіси>.wms-sklad.pages.dev`. Посилання «Сканер складу» в адмінці веде на адресу тієї ж гілки (`NEXT_PUBLIC_SKLAD_URL` підставляє `admin-deploy.yml`).
 
 Збирає `node scripts/build-sklad-web.ts` (`expo export --platform web` + `zxing_reader.wasm` + `_headers`), викладає `.github/workflows/sklad-deploy.yml` тим самим секретом. `_headers` дає COOP/COEP: без cross-origin isolation локальна база (expo-sqlite у браузері) не відкриється. QR розпізнає `expo-camera`: де є нативний `BarcodeDetector` — ним, у Safari — поліфілом на zxing-wasm, `.wasm` якого лежить на нашому ж сайті (не jsDelivr). Камера в браузері працює лише через HTTPS; перший раз Safari питає дозвіл. Працювати на складі може лише користувач з роллю на складі (комірник чи завідувач) — власнику роль призначається на сторінці «Склади».
 

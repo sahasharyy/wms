@@ -1,8 +1,8 @@
 name: Склад у браузері на Cloudflare Pages
 
 # Збирає веб-версію складського застосунку (apps/mobile, камера-сканер у браузері) і викладає її
-# в проєкт Cloudflare Pages `wms-sklad`. main — робоча адреса https://wms-sklad.pages.dev; інші гілки —
-# попередній перегляд на <гілка>.wms-sklad.pages.dev. Секрет той самий, що й для адмінки: CLOUDFLARE_API_TOKEN.
+# в проєкт Cloudflare Pages `wms-sklad`. Робоча гілка проєкту (зараз claude/relaxed-curie-p3j2z6; після злиття
+# PR — main) — коротка адреса https://wms-sklad.pages.dev; інші гілки — попередній перегляд на <гілка>.wms-sklad.pages.dev. Секрет той самий, що й для адмінки: CLOUDFLARE_API_TOKEN.
 # У збирання йдуть лише публічні адреса Supabase і publishable key (apps/mobile/.env.example).
 
 on:
