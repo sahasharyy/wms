@@ -19,3 +19,25 @@ export function prepareWebScanner(): void {
     },
   });
 }
+
+/**
+ * Ліхтарик у браузері: обмеження `torch` відеодоріжки камери (Chrome на Android, Safari на нових iOS).
+ * expo-camera теж його ставить через enableTorch, але мовчки пропускає, якщо камера не вміє, — тут
+ * перевіряємо можливість самі, щоб сказати людині, що ліхтарик у цьому браузері недоступний.
+ * Повертає false, якщо жодна активна камера ліхтарика не має.
+ */
+export async function setWebTorch(on: boolean): Promise<boolean> {
+  const tracks = Array.from(document.querySelectorAll('video'))
+    .map((v) => v.srcObject)
+    .filter((s): s is MediaStream => s instanceof MediaStream)
+    .flatMap((s) => s.getVideoTracks())
+    .filter((t) => t.readyState === 'live');
+  let supported = false;
+  for (const track of tracks) {
+    const caps = (track.getCapabilities?.() ?? {}) as MediaTrackCapabilities & { torch?: boolean };
+    if (!caps.torch) continue;
+    supported = true;
+    await track.applyConstraints({ advanced: [{ torch: on } as MediaTrackConstraintSet] }).catch(() => undefined);
+  }
+  return supported;
+}

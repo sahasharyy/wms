@@ -504,7 +504,7 @@ try {
     await page.getByPlaceholder('Пароль').waitFor();
   });
 
-  await step('камера: QR комірки з відео розпізнається (zxing-wasm з нашого сайту), приймання в RCV', async () => {
+  await step('камера: QR комірки з відео розпізнається (zxing-wasm з нашого сайту), приймання в RCV; ліхтарик без підтримки — пояснення', async () => {
     const rcv = (await fake.db.query<{ label: string }>(`select label from bins where code = 'RCV'`)).rows[0]!.label;
     const video = join(OUT, '..', 'wms-web-e2e-camera.y4m');
     writeFileSync(video, qrVideo(`B:${rcv}`));
@@ -536,6 +536,31 @@ try {
       }
       const zxing = wasmRequests.filter((u) => u.includes('zxing'));
       if (!zxing.length || zxing.some((u) => !u.startsWith(`http://127.0.0.1:${WEB_PORT}/`))) throw new Error(`zxing wasm не з нашого сайту: ${JSON.stringify(wasmRequests)}`);
+      // Ліхтарик: у фейкової камери Chromium його немає — застосунок має це сказати, а не мовчки нічого не робити.
+      await cam.getByText('Ліхтарик', { exact: true }).filter({ visible: true }).click();
+      await camText(/^У цьому браузері камера не дає керувати ліхтариком/).waitFor();
+      // Камера з ліхтариком (як Chrome на Android чи новий Safari): підставляємо можливість torch і пишемо, що просять.
+      await cam.evaluate(() => {
+        const w = window as unknown as { __torch: unknown[] };
+        w.__torch = [];
+        const proto = MediaStreamTrack.prototype as unknown as Record<string, unknown>;
+        const caps = proto.getCapabilities as () => object;
+        const apply = proto.applyConstraints as (c?: object) => Promise<void>;
+        proto.getCapabilities = function (this: MediaStreamTrack) {
+          return { ...caps.call(this), torch: true };
+        };
+        proto.applyConstraints = function (this: MediaStreamTrack, c?: { advanced?: Array<{ torch?: boolean }> }) {
+          for (const a of c?.advanced ?? []) if ('torch' in a) w.__torch.push(a.torch);
+          return apply.call(this, c).catch(() => undefined);
+        };
+      });
+      await cam.getByText('Ліхтарик', { exact: true }).filter({ visible: true }).click();
+      await camText('Ліхтарик: увімк.').waitFor();
+      const torchCalls = (await cam.evaluate(() => (window as unknown as { __torch: unknown[] }).__torch)) as boolean[];
+      if (!torchCalls.includes(true)) throw new Error(`ліхтарик не ввімкнено: ${JSON.stringify(torchCalls)}`);
+      if (await camText(/^У цьому браузері камера не дає/).isVisible().catch(() => false)) throw new Error('пояснення не зникло');
+      await camText('Ліхтарик: увімк.').click();
+      await cam.getByText('Ліхтарик', { exact: true }).filter({ visible: true }).waitFor();
       if (SHOTS) await cam.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-камера.png`) });
     } finally {
       await camBrowser.close();
