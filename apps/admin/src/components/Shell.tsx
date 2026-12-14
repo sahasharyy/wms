@@ -8,6 +8,9 @@ import { useSession } from '@/lib/session';
 import { isConfigured } from '@/lib/supabase';
 import { Button, Notice, Spinner } from './ui';
 
+/** Веб-версія складського застосунку (сканер камерою в браузері); для гілок збирання підставляє адресу попереднього перегляду. */
+export const SKLAD_URL = process.env.NEXT_PUBLIC_SKLAD_URL || 'https://wms-sklad.pages.dev/';
+
 const NAV: Array<{ href: string; title: string; show?: (a: ReturnType<typeof useSession>['access']) => boolean }> = [
   { href: '/', title: 'Огляд' },
   { href: '/products/', title: 'Товари' },
@@ -77,9 +80,13 @@ export function Shell({ children }: { children: ReactNode }) {
     return (
       <main className="center">
         <Notice kind="warning">
-          Веб-адмінка доступна власнику, завідувачам складу й менеджерам з продажу. Для роботи комірника — мобільний застосунок.
+          Веб-адмінка доступна власнику, завідувачам складу й менеджерам з продажу. Для роботи комірника — мобільний застосунок або
+          сканер у браузері телефона.
         </Notice>
         <div className="row">
+          <a className="btn btn-primary" href={SKLAD_URL}>
+            Відкрити сканер складу
+          </a>
           <Link href="/account/">Змінити пароль</Link>
           <Button onClick={() => s.signOut()}>Вийти</Button>
         </div>
@@ -113,6 +120,9 @@ export function Shell({ children }: { children: ReactNode }) {
             );
           })}
         </ul>
+        <a className="sklad-link" href={SKLAD_URL} target="_blank" rel="noopener">
+          Сканер складу ↗
+        </a>
         <div className="me">
           <div className="me-name">{s.profile?.full_name || s.session?.user.email}</div>
           <div className="muted">{role}</div>

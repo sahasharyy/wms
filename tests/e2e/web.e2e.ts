@@ -4,16 +4,18 @@
 //   node tests/e2e/web.e2e.ts [--skip-build] [--shots <dir>]
 //
 // Потрібні: Node 24, Playwright із Chromium, react-native-web (npm install --no-save react-native-web@~0.21.4).
-// Камера у вебрежимі недоступна, тому скани йдуть через ручне введення — ту саму гілку ScanFlow.manual.
+// Основні кроки сканують через ручне введення (ту саму гілку ScanFlow.manual); останній крок — справжня камера:
+// Chromium отримує фейкове відео з QR комірки, а розпізнає його zxing-wasm з нашого ж сайту, як у Safari.
 // Не перевіряє: камеру, звук і вібрацію, діалоги Alert (у react-native-web вони не показуються).
 import { spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { parseArgs } from 'node:util';
 import { gateReport, type ServerDeviceRecord } from '../../packages/core/src/gate.ts';
+import { qrMatrix } from '../../packages/labels/src/index.ts';
 import { startFakeSupabase } from './fake-supabase.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
@@ -36,8 +38,9 @@ const WEB_PORT = 8090;
 
 if (!args['skip-build'] || !existsSync(join(OUT, 'index.html'))) {
   console.log('expo export --platform web …');
-  const r = spawnSync('npx', ['expo', 'export', '--platform', 'web', '--output-dir', OUT], {
-    cwd: join(ROOT, 'apps', 'mobile'),
+  // Те саме збирання, що й для Cloudflare Pages (з zxing_reader.wasm і _headers).
+  const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'build-sklad-web.ts'), '--out', OUT], {
+    cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
     env: {
@@ -106,7 +109,7 @@ const unitQr = (i: number) => `U:${unitSeed[i]!.product}/${unitSeed[i]!.label}`;
 
 // ───────────── браузер ─────────────
 
-const { chromium } = createRequire(import.meta.url)('playwright') as { chromium: { launch(): Promise<any> } }; // Playwright — глобальний, без типів у проєкті
+const { chromium } = createRequire(import.meta.url)('playwright') as { chromium: { launch(opts?: object): Promise<any> } }; // Playwright — глобальний, без типів у проєкті
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 412, height: 915 } });
 const problems: string[] = [];
@@ -154,6 +157,26 @@ async function waitFor<T>(what: string, fn: () => Promise<T>, ok: (v: T) => bool
     if (Date.now() > until) throw new Error(`timeout: ${what}; last: ${JSON.stringify(v)}`);
     await new Promise((r) => setTimeout(r, 300));
   }
+}
+
+/** Відео Y4M (кілька однакових кадрів 640×480) з QR посередині — для фейкової камери Chromium. */
+function qrVideo(content: string): Buffer {
+  const W = 640;
+  const H = 480;
+  const m = qrMatrix(content);
+  const quiet = 4;
+  const cell = Math.floor(360 / (m.length + 2 * quiet));
+  const size = cell * (m.length + 2 * quiet);
+  const x0 = Math.floor((W - size) / 2);
+  const y0 = Math.floor((H - size) / 2);
+  const y = Buffer.alloc(W * H, 235);
+  for (let r = 0; r < m.length; r++)
+    for (let c = 0; c < m.length; c++)
+      if (m[r]![c])
+        for (let dy = 0; dy < cell; dy++) y.fill(16, (y0 + (r + quiet) * cell + dy) * W + x0 + (c + quiet) * cell, (y0 + (r + quiet) * cell + dy) * W + x0 + (c + quiet + 1) * cell);
+  const chroma = Buffer.alloc((W / 2) * (H / 2) * 2, 128);
+  const frame = Buffer.concat([Buffer.from('FRAME\n'), y, chroma]);
+  return Buffer.concat([Buffer.from(`YUV4MPEG2 W${W} H${H} F10:1 Ip A1:1 C420jpeg\n`), ...Array.from({ length: 10 }, () => frame)]);
 }
 
 let failed = false;
@@ -475,6 +498,44 @@ try {
     await page.goBack();
     await text('Вийти').click();
     await page.getByPlaceholder('Пароль').waitFor();
+  });
+
+  await step('камера: QR комірки з відео розпізнається (zxing-wasm з нашого сайту), приймання в RCV', async () => {
+    const rcv = (await fake.db.query<{ label: string }>(`select label from bins where code = 'RCV'`)).rows[0]!.label;
+    const video = join(OUT, '..', 'wms-web-e2e-camera.y4m');
+    writeFileSync(video, qrVideo(`B:${rcv}`));
+    // Повний Chromium (не headless shell): лише він віддає фейкову камеру; BarcodeDetector у ньому немає — працює поліфіл, як у Safari.
+    const camBrowser = await chromium.launch({ channel: 'chromium', args: ['--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${video}`] });
+    try {
+      const cam = await camBrowser.newPage({ viewport: { width: 412, height: 915 }, permissions: ['camera'] });
+      const wasmRequests: string[] = [];
+      cam.on('request', (r: { url(): string }) => {
+        if (r.url().endsWith('.wasm')) wasmRequests.push(r.url());
+      });
+      cam.on('pageerror', (e: Error) => problems.push(`pageerror (камера): ${e.message}`));
+      const camConsole: string[] = [];
+      cam.on('console', (m: { type(): string; text(): string }) => camConsole.push(`${m.type()}: ${m.text().slice(0, 200)}`));
+      const camText = (t: string | RegExp) => cam.getByText(t).filter({ visible: true }).first();
+      await cam.goto(`http://127.0.0.1:${WEB_PORT}/`);
+      await cam.getByPlaceholder('Email').fill(kom1.email);
+      await cam.getByPlaceholder('Пароль').fill(kom1.password);
+      await camText('Увійти').click();
+      await camText('K1 · Склад Київ (комірник)').click();
+      await camText('Приймання').waitFor();
+      const allow = camText('Дозволити камеру');
+      if (await allow.isVisible().catch(() => false)) await allow.click();
+      try {
+        await camText('Комірка приймання RCV').waitFor({ timeout: 30_000 });
+      } catch (e) {
+        if (SHOTS) await cam.screenshot({ path: join(SHOTS, 'камера-помилка.png') });
+        throw new Error(`${e instanceof Error ? e.message.split('\n')[0] : e}; wasm: ${JSON.stringify(wasmRequests)}; консоль: ${camConsole.slice(-8).join(' | ')}`);
+      }
+      const zxing = wasmRequests.filter((u) => u.includes('zxing'));
+      if (!zxing.length || zxing.some((u) => !u.startsWith(`http://127.0.0.1:${WEB_PORT}/`))) throw new Error(`zxing wasm не з нашого сайту: ${JSON.stringify(wasmRequests)}`);
+      if (SHOTS) await cam.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-камера.png`) });
+    } finally {
+      await camBrowser.close();
+    }
   });
 } catch (e) {
   failed = true;

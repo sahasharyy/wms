@@ -1,8 +1,11 @@
 import { useCallback, useRef, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { useFocusEffect } from 'expo-router';
+import { prepareWebScanner } from '../lib/web-scanner';
 import { BigButton, colors } from './ui';
+
+prepareWebScanner();
 
 const SAME_CODE_PAUSE_MS = 1500;
 const ANY_CODE_PAUSE_MS = 400;
@@ -58,9 +61,12 @@ export function Scanner({ onCode, onManual }: { onCode: (raw: string) => void; o
             barcodeScannerSettings={{ barcodeTypes: ['qr', 'datamatrix'] }}
             onBarcodeScanned={handle}
           />
-          <View style={s.torch}>
-            <BigButton title={torch ? 'Ліхтарик: увімк.' : 'Ліхтарик'} variant="secondary" onPress={() => setTorch((t) => !t)} />
-          </View>
+          {/* У браузері (Safari) ліхтарик камерою не керується — кнопку не показуємо. */}
+          {Platform.OS !== 'web' && (
+            <View style={s.torch}>
+              <BigButton title={torch ? 'Ліхтарик: увімк.' : 'Ліхтарик'} variant="secondary" onPress={() => setTorch((t) => !t)} />
+            </View>
+          )}
         </View>
       ) : (
         <View style={s.placeholder} />

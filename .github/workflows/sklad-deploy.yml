@@ -1,0 +1,54 @@
+name: Склад у браузері на Cloudflare Pages
+
+# Збирає веб-версію складського застосунку (apps/mobile, камера-сканер у браузері) і викладає її
+# в проєкт Cloudflare Pages `wms-sklad`. main — робоча адреса https://wms-sklad.pages.dev; інші гілки —
+# попередній перегляд на <гілка>.wms-sklad.pages.dev. Секрет той самий, що й для адмінки: CLOUDFLARE_API_TOKEN.
+# У збирання йдуть лише публічні адреса Supabase і publishable key (apps/mobile/.env.example).
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'apps/mobile/**'
+      - 'packages/core/**'
+      - 'packages/local-db/**'
+      - 'scripts/build-sklad-web.ts'
+      - 'package-lock.json'
+      - '.github/workflows/sklad-deploy.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: sklad-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: b63195dd6c787913666d879f06e3370e
+  PAGES_PROJECT: wms-sklad
+
+jobs:
+  deploy:
+    name: Збирання і викладання
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Збирання веб-версії складу
+        run: node scripts/build-sklad-web.ts --out apps/mobile/dist-web
+      - name: Викладання в Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          BRANCH: ${{ github.ref_name }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::Секрет CLOUDFLARE_API_TOKEN не задано — веб-версію складу зібрано, але не викладено (docs/ADMIN-DEPLOY.md)."
+            exit 0
+          fi
+          npx -y wrangler@4 pages deploy apps/mobile/dist-web --project-name "$PAGES_PROJECT" --branch "$BRANCH" --commit-hash "$GITHUB_SHA" --commit-message "$(git log -1 --pretty=%s)" | tee deploy.log
+          echo "### Склад у браузері викладено" >> "$GITHUB_STEP_SUMMARY"
+          grep -o 'https://[^ ]*pages.dev[^ ]*' deploy.log | tail -1 >> "$GITHUB_STEP_SUMMARY" || true

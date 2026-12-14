@@ -40,6 +40,13 @@ jobs:
       - name: Збирання адмінки
         run: |
           cp apps/admin/.env.example apps/admin/.env.local
+          # Посилання «Сканер» веде на веб-версію складу тієї ж гілки (alias Cloudflare: гілка в нижньому регістрі, не літери й цифри → «-»).
+          if [ "$GITHUB_REF_NAME" = "main" ]; then
+            echo "NEXT_PUBLIC_SKLAD_URL=https://wms-sklad.pages.dev/" >> apps/admin/.env.local
+          else
+            alias=$(echo "$GITHUB_REF_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | cut -c1-28 | sed 's/-*$//')
+            echo "NEXT_PUBLIC_SKLAD_URL=https://$alias.wms-sklad.pages.dev/" >> apps/admin/.env.local
+          fi
           npm run admin:build
       - name: Викладання в Cloudflare Pages
         env:
