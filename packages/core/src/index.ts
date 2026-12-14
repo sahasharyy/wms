@@ -23,3 +23,4 @@ export * from './unit-flow';
 export * from './app-update';
 export * from './sku';
 export * from './password';
+export * from './label-batch';

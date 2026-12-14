@@ -98,6 +98,13 @@ async function login(user: StackUser, password = STACK_PASSWORD) {
   await page.getByLabel('Пароль').fill(password);
   await page.getByRole('button', { name: 'Увійти' }).click();
 }
+async function expectFocused(locator: { evaluate(fn: (el: Element) => boolean): Promise<boolean> }) {
+  for (let i = 0; i < 50; i++) {
+    if (await locator.evaluate((el: Element) => el === document.activeElement)) return;
+    await page.waitForTimeout(20);
+  }
+  throw new Error('фокус не повернувся в поле');
+}
 async function logout() {
   await page.getByRole('button', { name: 'Вийти' }).click();
   await page.waitForURL('**/login/');
@@ -673,6 +680,47 @@ try {
     await page.getByRole('heading', { name: 'Надходження (4)' }).waitFor({ timeout: 40_000 });
     await page.getByRole('row', { name: new RegExp(`E2E-BOX.*3 шт.*${labels[2]} \\(коробка\\)`) }).waitFor();
     if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-history.png`), fullPage: true });
+    await logout();
+  });
+
+  await step('етикетки за списком артикулів: артикул → кількість підряд, вставка з Excel, один PDF', async () => {
+    await login(stack.users.zav!);
+    await nav('Етикетки');
+    await page.getByLabel('Формат самоклейок').selectOption('a4-3x8');
+    const box = page.getByRole('region', { name: 'Друк за артикулами' });
+    const sku = box.getByLabel('Артикул', { exact: true });
+    const enter = async (code: string, qty: string) => {
+      await sku.fill(code);
+      await sku.press('Enter');
+      const qtyInput = box.getByLabel('Кількість', { exact: true });
+      await qtyInput.fill(qty);
+      await qtyInput.press('Enter');
+      await expectFocused(sku);
+    };
+    await enter('e2e-box', '4');
+    await sku.fill('НЕМАЄ-ТАКОГО');
+    await sku.press('Enter');
+    await box.getByText('Артикул «НЕМАЄ-ТАКОГО» не знайдено').waitFor();
+    await enter('GLV-WORK', '2');
+    await enter('E2E-BOX', '1');
+    await sku.evaluate((el: Element, text: string) => {
+      const dt = new DataTransfer();
+      dt.setData('text', text);
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, 'LAMP-E27\t20\nCBL-3x1.5\n');
+    await box.getByText('без кількості (додано по 1): 1').waitFor();
+    const list = box.getByRole('table', { name: 'Список до друку' });
+    await list.getByRole('row', { name: /E2E-BOX.*наклейки на коробки/ }).waitFor();
+    await list.getByRole('row', { name: /GLV-WORK.*етикетка товару/ }).waitFor();
+    expectEq(await list.getByLabel('Кількість E2E-BOX').inputValue(), '5', 'повторний артикул додано до рядка');
+    await box.getByText('товарів: 4, етикеток: 28').waitFor();
+    const [dl] = await Promise.all([page.waitForEvent('download'), box.getByRole('button', { name: 'PDF за списком' }).click()]);
+    const pdf = await PDFDocument.load(readFileSync(await dl.path()));
+    expectEq(pdf.getPageCount(), 2, 'сторінок PDF (28 етикеток по 24 на аркуші)');
+    await box.getByText('PDF готовий: 28 етикеток. Створено 5 унікальних наклейок').waitFor();
+    expectEq(q(`select count(*) from unit_labels u join products p on p.id = u.product_id where p.sku = 'E2E-BOX'`), '8', 'наклейок E2E-BOX у базі');
+    expectEq(q(`select count(*) from unit_labels u join products p on p.id = u.product_id where p.sku in ('GLV-WORK', 'LAMP-E27', 'CBL-3x1.5')`), '0', 'без типу — лише етикетки товару');
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-sku-batch.png`), fullPage: true });
     await logout();
   });
 

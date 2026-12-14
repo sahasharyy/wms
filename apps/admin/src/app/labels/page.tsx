@@ -5,6 +5,7 @@ import { SHEETS, labelItems, type LabelData, type LabelItem, type SheetId } from
 import { Button, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { humanError } from '@/lib/errors';
 import { downloadLabelsPdf, loadPrintSettings, savePrintSettings, type PrintSettings } from '@/lib/labels-pdf';
+import { SkuBatchPrint } from '@/components/labels/SkuBatchPrint';
 import { useSession } from '@/lib/session';
 import { fetchAll, supabase } from '@/lib/supabase';
 
@@ -215,6 +216,7 @@ export default function LabelsPage() {
           </div>
         </section>
       </div>
+      <SkuBatchPrint settings={settings} skip={skip} outline={outline} />
     </>
   );
 }

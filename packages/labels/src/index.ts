@@ -102,18 +102,34 @@ export function qrMatrix(content: string): boolean[][] {
 }
 
 export interface LabelGeometry {
-  /** Сторона QR разом із рамкою, мм. */
+  /** Сторона QR разом із рамкою, мм (комірки й стелажі — без підпису під QR). */
   qrMm: number;
+  /** QR товарних етикеток: менший на висоту підпису з артикулом під ним, але не менший за MIN_QR_MM. */
+  skuQrMm: number;
+  /** Висота рядка з артикулом під QR, мм. */
+  captionMm: number;
   textX: number;
   textW: number;
 }
 
-/** QR займає висоту етикетки мінус відступи (не більше 30 мм); решта ширини — текст. */
+/** Найбільша висота підпису під QR, мм (≈ кегль 6 pt). */
+const MAX_CAPTION_MM = 3;
+
+/**
+ * QR займає висоту етикетки мінус відступи (не більше 30 мм); решта ширини — текст.
+ * На товарних етикетках під QR дрібно друкується артикул — коли текст праворуч закрито чи обрізано.
+ */
 export function labelGeometry(sheet: SheetLayout): LabelGeometry {
   const qrMm = Math.min(sheet.labelH - 2 * sheet.padding, 30);
   if (qrMm < MIN_QR_MM) throw new Error(`${sheet.title}: QR ${qrMm.toFixed(1)} мм менший за мінімум ${MIN_QR_MM} мм`);
+  const captionMm = Math.min(MAX_CAPTION_MM, qrMm - MIN_QR_MM);
   const textX = sheet.padding + qrMm + sheet.padding;
-  return { qrMm, textX, textW: sheet.labelW - textX - sheet.padding };
+  return { qrMm, skuQrMm: qrMm - captionMm, captionMm, textX, textW: sheet.labelW - textX - sheet.padding };
+}
+
+/** Артикул для підпису під QR; у комірок і стелажів підпису немає. */
+export function qrCaption(item: LabelItem): string | null {
+  return item.kind === 'product' || item.kind === 'pack' || item.kind === 'unit' ? item.sku : null;
 }
 
 /** Позиція етикетки № i (з урахуванням skip) на аркуші: сторінка і лівий верхній кут, мм. */
@@ -209,8 +225,21 @@ export async function renderLabelsPdf(items: LabelItem[], fonts: LabelFonts, opt
     if (opts.outline) {
       page.drawRectangle({ x: x0, y: yTop - h, width: sheet.labelW * MM, height: h, borderColor: rgb(0.7, 0.7, 0.7), borderWidth: 0.3 });
     }
-    const qrTop = yTop - ((sheet.labelH - geo.qrMm) / 2) * MM;
-    drawQr(page, qrContent(item), x0 + sheet.padding * MM, qrTop, geo.qrMm);
+    const caption = qrCaption(item);
+    if (caption === null || geo.captionMm <= 0) {
+      const qrTop = yTop - ((sheet.labelH - geo.qrMm) / 2) * MM;
+      drawQr(page, qrContent(item), x0 + sheet.padding * MM, qrTop, geo.qrMm);
+    } else {
+      // QR зменшено на висоту підпису й відцентровано в тій самій колонці; артикул — під ним.
+      const qrX = x0 + (sheet.padding + (geo.qrMm - geo.skuQrMm) / 2) * MM;
+      const qrTop = yTop - ((sheet.labelH - geo.qrMm) / 2) * MM;
+      drawQr(page, qrContent(item), qrX, qrTop, geo.skuQrMm);
+      const cap = fit(regular, caption, geo.skuQrMm * MM, geo.captionMm * MM * 0.72, 3.5);
+      const capW = regular.widthOfTextAtSize(cap.text, cap.size);
+      const colX = x0 + sheet.padding * MM;
+      const capY = qrTop - geo.skuQrMm * MM - geo.captionMm * MM * 0.75;
+      page.drawText(cap.text, { x: colX + (geo.qrMm * MM - capW) / 2, y: capY, size: cap.size, font: regular });
+    }
 
     // Текст: заголовок жирним (код комірки або SKU), підпис, мітка для ручного введення внизу.
     const textX = x0 + geo.textX * MM;

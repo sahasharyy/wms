@@ -9,6 +9,7 @@ import {
   RECOMMENDED_BIN_QR_MM,
   SHEETS,
   labelGeometry,
+  qrCaption,
   labelSlot,
   qrContent,
   qrMatrix,
@@ -75,7 +76,16 @@ describe('sheet geometry', () => {
     expect(last.y + sheet.labelH).toBeLessThanOrEqual(297 + 1e-9);
     const g = labelGeometry(sheet);
     expect(g.qrMm).toBeGreaterThanOrEqual(MIN_QR_MM);
+    expect(g.skuQrMm).toBeGreaterThanOrEqual(MIN_QR_MM);
+    expect(g.captionMm).toBeGreaterThanOrEqual(2);
+    expect(g.skuQrMm + g.captionMm).toBeCloseTo(g.qrMm);
     expect(g.textW).toBeGreaterThan(10);
+  });
+
+  test('артикул під QR — лише на товарних етикетках', () => {
+    expect(qrCaption({ kind: 'product', label: 'ABCDEFGH', sku: 'SKU-1', name: 'x' })).toBe('SKU-1');
+    expect(qrCaption({ kind: 'unit', label: 'ABCDEFGH', productLabel: 'ABCDEFGJ', sku: 'SKU-2', name: 'x', unitKind: 'piece' })).toBe('SKU-2');
+    expect(qrCaption({ kind: 'bin', label: 'ABCDEFGH', warehouseCode: 'K1', code: 'A-01' })).toBeNull();
   });
 
   test('3×8 gives the recommended bin QR size', () => {
