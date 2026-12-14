@@ -42,7 +42,8 @@ export function useAppUpdate(): AppUpdateNotice {
 export function AppUpdateProvider({ children }: { children: ReactNode }) {
   const { user, device } = useApp();
   const build = useMemo(currentBuild, []);
-  const [stored, setStored] = useState<StoredAppUpdate | null>(readStored);
+  // У браузері перевірки версії немає — і сховище ключ-значення (окрема SQLite-база) не чіпаємо.
+  const [stored, setStored] = useState<StoredAppUpdate | null>(() => (build ? readStored() : null));
   const busy = useRef(false);
   const deviceId = device?.id ?? null;
 
