@@ -862,6 +862,22 @@ try {
     expectHttpErrors++;
     await login({ id: '', email: 'kom3@wms.test' }, 'Kom3-own-pass');
     await page.getByText('Обліковий запис вимкнено').waitFor();
+
+    // Власник забув свій пароль: «Забули поточний пароль?» генерує новий і підставляє його в «Поточний пароль».
+    await login(stack.users.owner!);
+    await page.getByRole('navigation').getByRole('link', { name: 'Змінити пароль' }).click();
+    const own = page.getByRole('form', { name: 'Зміна пароля' });
+    await own.getByRole('button', { name: 'Забули поточний пароль?' }).click();
+    await own.getByText(/^Новий пароль: /).waitFor();
+    const generatedPass = stack.passwordOf(stack.users.owner!.email)!;
+    if (generatedPass === STACK_PASSWORD) throw new Error('пароль власника не змінився');
+    expectEq(await own.getByLabel('Поточний пароль').inputValue(), generatedPass, 'новий пароль підставлено як поточний');
+    expectEq(q(`select must_change_password from profiles where user_id = '${stack.users.owner!.id}'`), 'f', 'собі — без позначки');
+    await own.getByLabel('Новий пароль', { exact: true }).fill('Owner-own-pass');
+    await own.getByLabel('Новий пароль ще раз').fill('Owner-own-pass');
+    await own.getByRole('button', { name: 'Змінити пароль' }).click();
+    await own.getByText('Пароль змінено.').waitFor();
+    expectEq(stack.passwordOf(stack.users.owner!.email), 'Owner-own-pass', 'свій пароль власника в Auth');
   });
 
   if (problems.length) throw new Error(`Помилки в браузері:\n${problems.join('\n')}`);

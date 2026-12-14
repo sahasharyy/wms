@@ -138,4 +138,13 @@ describe('admin-users', () => {
     expect(res.headers.get('access-control-allow-headers')).toContain('authorization');
     expect((await fetch(`${stack.url}/functions/v1/admin-users`)).status).toBe(405);
   });
+
+  it('власник, що забув пароль, скидає його собі: новий діє, позначки зміни немає', async () => {
+    const me = stack.users.owner!;
+    const r = await call(ownerJwt, { action: 'reset_password', user_id: me.id });
+    expect(r.status).toBe(200);
+    expect(r.body.generated).toBe(true);
+    expect(await login(me.email, r.body.password)).not.toBeNull();
+    expect(rows(`select must_change_password from public.profiles where user_id = '${me.id}'`)).toBe('f');
+  });
 });

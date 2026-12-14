@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { passwordErrorText, passwordProblem, passwordText } from '@wms/core';
 import { Button, Field, Notice, PasswordInput } from '@/components/ui';
+import { resetPassword } from '@/lib/admin-users';
 import { useSession } from '@/lib/session';
 import { supabase } from '@/lib/supabase';
 
@@ -22,6 +23,25 @@ export default function AccountPage() {
   const [done, setDone] = useState(false);
   const email = s.session?.user.email ?? '';
   const mustChange = !!s.profile?.must_change_password;
+  const [issued, setIssued] = useState<string>();
+
+  /** Власник забув поточний пароль: новий генерує серверна функція, він одразу стає «поточним» у формі. */
+  async function forgot() {
+    const uid = s.session?.user.id;
+    if (!uid || !window.confirm('Згенерувати новий пароль? Поточний перестане діяти, зокрема й у сканері складу.')) return;
+    setError(undefined);
+    setDone(false);
+    setBusy(true);
+    try {
+      const res = await resetPassword(uid);
+      setIssued(res.password);
+      setCurrent(res.password);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -41,6 +61,7 @@ export default function AccountPage() {
       setNext('');
       setRepeat('');
       setDone(true);
+      setIssued(undefined);
       await s.reload();
       if (mustChange) router.replace('/');
     } catch (err) {
@@ -57,6 +78,12 @@ export default function AccountPage() {
       {mustChange ? <Notice kind="warning">{passwordText.mustChange}</Notice> : null}
       {error ? <Notice kind="error">{error}</Notice> : null}
       {done ? <Notice kind="success">{passwordText.done}</Notice> : null}
+      {issued ? (
+        <Notice kind="warning">
+          Новий пароль: <span className="mono password">{issued}</span> — він уже діє і підставлений у «Поточний пароль». Задайте нижче свій і натисніть
+          «{passwordText.submit}»; або запишіть цей.
+        </Notice>
+      ) : null}
       {/* Прихований логін — щоб менеджер паролів браузера знав, для якого облікового запису новий пароль. */}
       <input type="email" autoComplete="username" value={email} readOnly hidden />
       <Field label={passwordText.current}>
@@ -71,6 +98,17 @@ export default function AccountPage() {
       <Button variant="primary" type="submit" disabled={busy}>
         {busy ? 'Змінюю…' : passwordText.submit}
       </Button>
+      {s.access.canManageUsers && !mustChange ? (
+        <div className="stack" style={{ gap: '0.35rem' }}>
+          <Button variant="ghost" onClick={forgot} disabled={busy}>
+            Забули поточний пароль?
+          </Button>
+          <span className="field-hint">
+            Збережений пароль показати неможливо (сервер зберігає лише його хеш), але власник може згенерувати собі новий — він одразу підставиться в
+            «Поточний пароль». Іншим користувачам пароль скидає власник на сторінці «Користувачі».
+          </span>
+        </div>
+      ) : null}
     </form>
   );
 }

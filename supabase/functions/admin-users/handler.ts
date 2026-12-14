@@ -217,14 +217,18 @@ async function createAccount(admin: SupabaseClient, req: Extract<AdminUsersReque
   return { user_id: id, email: req.email, password: pass, generated };
 }
 
-async function resetPassword(admin: SupabaseClient, req: Extract<AdminUsersRequest, { action: 'reset_password' }>) {
+async function resetPassword(admin: SupabaseClient, caller: User, req: Extract<AdminUsersRequest, { action: 'reset_password' }>) {
   const generated = !req.password;
   const pass = req.password ?? generatePassword();
   const { error } = await admin.auth.admin.updateUserById(req.user_id, { password: pass });
   if (error) throw authFailure(error, 'Не вдалося змінити пароль');
   // Новий пароль знає власник — після входу користувач має замінити його своїм.
-  const { error: pErr } = await admin.from('profiles').update({ must_change_password: true }).eq('user_id', req.user_id);
-  if (pErr) throw new HttpError(500, 'server_error', pErr.message);
+  // Власник, що забув свій пароль, скидає його собі сам: пароль бачить лише він, тож без позначки
+  // (з нею адмінка пустила б тільки на сторінку зміни пароля — і закрила б вікно з новим паролем).
+  if (req.user_id !== caller.id) {
+    const { error: pErr } = await admin.from('profiles').update({ must_change_password: true }).eq('user_id', req.user_id);
+    if (pErr) throw new HttpError(500, 'server_error', pErr.message);
+  }
   return { user_id: req.user_id, password: pass, generated };
 }
 
@@ -277,7 +281,7 @@ export function createHandler(config: HandlerConfig): (req: Request) => Promise<
         case 'create':
           return reply(200, await createAccount(admin, request));
         case 'reset_password':
-          return reply(200, await resetPassword(admin, request));
+          return reply(200, await resetPassword(admin, caller, request));
         case 'set_active':
           return reply(200, await setActive(admin, caller, request));
       }
