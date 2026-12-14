@@ -361,6 +361,42 @@ try {
     await page.getByRole('cell', { name: 'з RCV' }).waitFor();
   });
 
+  await step('телефон: меню згорнуте, план на всю ширину, дотик вибирає стелаж', async () => {
+    const { devices } = createRequire(import.meta.url)('playwright') as { devices: Record<string, object> };
+    const phone = await browser.newContext({ ...devices['iPhone 13'] });
+    const m = await phone.newPage();
+    m.on('pageerror', (e: Error) => problems.push(`pageerror (телефон): ${e.message}`));
+    try {
+      await m.goto(`${base}/login/`);
+      await m.getByLabel('Email').fill(stack.users.zav!.email);
+      await m.getByLabel('Пароль').fill(STACK_PASSWORD);
+      await m.getByRole('button', { name: 'Увійти' }).click();
+      const nav = m.getByRole('navigation');
+      await nav.getByRole('button', { name: 'Меню' }).waitFor();
+      if (await nav.getByRole('link', { name: 'План складу', exact: true }).isVisible()) throw new Error('меню на телефоні не згорнуте');
+      await nav.getByRole('button', { name: 'Меню' }).click();
+      await nav.getByRole('link', { name: 'План складу', exact: true }).click();
+      await nav.getByRole('button', { name: 'Меню' }).waitFor();
+      const canvas = m.locator('.plan-canvas canvas').first();
+      await canvas.waitFor();
+      const box = await canvas.boundingBox();
+      const vw = m.viewportSize()!.width;
+      if (!box || box.width < vw * 0.8 || box.height < 300) throw new Error(`план на телефоні замалий: ${JSON.stringify(box)}`);
+      if (SHOTS) await m.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-phone-plan.png`) });
+      // Центр стелажа A-01 (2..6 × 2..3 м) — та сама формула «вмістити склад», що й у PlanCanvas.
+      const W = Number(q(`select layout_width_m from warehouses where code = 'K1'`));
+      const H = Number(q(`select layout_height_m from warehouses where code = 'K1'`));
+      const pad = 32;
+      const scale = Math.min((box.width - 2 * pad) / W, (box.height - 2 * pad) / H);
+      const ox = (box.width - W * scale) / 2;
+      const oy = (box.height - H * scale) / 2;
+      await m.touchscreen.tap(box.x + ox + 4 * scale, box.y + oy + 2.5 * scale);
+      await m.getByRole('heading', { name: 'Стелаж A-01' }).waitFor();
+    } finally {
+      await phone.close();
+    }
+  });
+
   await step('комірку з товаром вимкнути не можна; етикетки стелажа в PDF', async () => {
     await page.getByRole('button', { name: 'Редагувати план' }).click();
     await page.getByRole('gridcell', { name: /^A-01-2-3 — залишок 7/ }).click();

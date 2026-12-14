@@ -121,6 +121,9 @@ export default function PlanCanvas(props: Props) {
         onMouseDown={(e) => {
           if (e.target === stageRef.current || e.target.name() === 'floor') props.onSelect(null);
         }}
+        onTap={(e) => {
+          if (e.target === stageRef.current || e.target.name() === 'floor') props.onSelect(null);
+        }}
       >
         <Layer scaleX={v.scale} scaleY={v.scale}>
           <Rect name="floor" x={0} y={0} width={W} height={H} fill="#ffffff" stroke="#18202d" strokeWidth={2} strokeScaleEnabled={false} />
@@ -152,6 +155,10 @@ export default function PlanCanvas(props: Props) {
                   strokeScaleEnabled={false}
                   draggable={editable && selected}
                   onMouseDown={(e) => {
+                    e.cancelBubble = true;
+                    props.onSelect({ kind: 'zone', id: z.id });
+                  }}
+                  onTap={(e) => {
                     e.cancelBubble = true;
                     props.onSelect({ kind: 'zone', id: z.id });
                   }}
@@ -202,6 +209,10 @@ export default function PlanCanvas(props: Props) {
                 opacity={dimmed ? 0.35 : 1}
                 draggable={editable}
                 onMouseDown={(e) => {
+                  e.cancelBubble = true;
+                  props.onSelect({ kind: 'rack', id: r.id });
+                }}
+                onTap={(e) => {
                   e.cancelBubble = true;
                   props.onSelect({ kind: 'rack', id: r.id });
                 }}

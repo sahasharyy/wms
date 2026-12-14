@@ -126,7 +126,7 @@ export default function LabelsPage() {
     <>
       <PageHeader title="Етикетки" />
       {error ? <Notice kind="error">{error}</Notice> : null}
-      <div className="cards" style={{ gridTemplateColumns: 'minmax(280px, 1fr) minmax(280px, 1fr)' }}>
+      <div className="cards" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))' }}>
         <section className="panel stack">
           <h2>Що друкувати</h2>
           <Field label="Склад">

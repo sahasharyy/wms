@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ROLE_NAMES } from '@wms/core';
 import { useSession } from '@/lib/session';
 import { isConfigured } from '@/lib/supabase';
@@ -31,6 +31,9 @@ export function Shell({ children }: { children: ReactNode }) {
   const s = useSession();
   const router = useRouter();
   const path = usePathname();
+  // Вузький екран (телефон): меню згорнуте у верхню смугу і закривається після переходу.
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => setMenuOpen(false), [path]);
 
   const mustChange = s.status === 'ready' && !!s.profile?.must_change_password;
   useEffect(() => {
@@ -91,8 +94,13 @@ export function Shell({ children }: { children: ReactNode }) {
       : '';
   return (
     <div className="layout">
-      <nav className="sidebar" aria-label="Розділи">
-        <div className="brand">WMS</div>
+      <nav className={menuOpen ? 'sidebar open' : 'sidebar'} aria-label="Розділи">
+        <div className="sidebar-top">
+          <div className="brand">WMS</div>
+          <button type="button" className="btn btn-ghost menu-toggle" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+            {menuOpen ? 'Закрити' : 'Меню'}
+          </button>
+        </div>
         <ul>
           {NAV.filter((n) => !n.show || n.show(s.access)).map((n) => {
             const active = n.href === '/' ? path === '/' : path.startsWith(n.href);
