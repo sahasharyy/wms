@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { passwordErrorText, passwordProblem, passwordText } from '@wms/core';
-import { Button, Field, Notice } from '@/components/ui';
+import { Button, Field, Notice, PasswordInput } from '@/components/ui';
 import { useSession } from '@/lib/session';
 import { supabase } from '@/lib/supabase';
 
@@ -60,13 +60,13 @@ export default function AccountPage() {
       {/* Прихований логін — щоб менеджер паролів браузера знав, для якого облікового запису новий пароль. */}
       <input type="email" autoComplete="username" value={email} readOnly hidden />
       <Field label={passwordText.current}>
-        <input type="password" aria-label={passwordText.current} autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
+        <PasswordInput aria-label={passwordText.current} autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
       </Field>
       <Field label={passwordText.next} hint="Щонайменше 8 символів; краще — фраза з кількох слів">
-        <input type="password" aria-label={passwordText.next} autoComplete="new-password" required value={next} onChange={(e) => setNext(e.target.value)} />
+        <PasswordInput aria-label={passwordText.next} autoComplete="new-password" required value={next} onChange={(e) => setNext(e.target.value)} />
       </Field>
       <Field label={passwordText.repeat}>
-        <input type="password" aria-label={passwordText.repeat} autoComplete="new-password" required value={repeat} onChange={(e) => setRepeat(e.target.value)} />
+        <PasswordInput aria-label={passwordText.repeat} autoComplete="new-password" required value={repeat} onChange={(e) => setRepeat(e.target.value)} />
       </Field>
       <Button variant="primary" type="submit" disabled={busy}>
         {busy ? 'Змінюю…' : passwordText.submit}

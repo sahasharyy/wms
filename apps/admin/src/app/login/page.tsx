@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
-import { Button, Field, Notice } from '@/components/ui';
+import { Button, Field, Notice, PasswordInput } from '@/components/ui';
 import { humanError } from '@/lib/errors';
 import { useSession } from '@/lib/session';
 import { supabase } from '@/lib/supabase';
@@ -44,7 +44,7 @@ export default function LoginPage() {
           <input type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
         </Field>
         <Field label="Пароль">
-          <input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <PasswordInput aria-label="Пароль" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </Field>
         <Button variant="primary" type="submit" disabled={busy}>
           {busy ? 'Вхід…' : 'Увійти'}

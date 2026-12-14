@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 
 export function Button({ variant = 'default', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'default' | 'primary' | 'danger' | 'ghost' }) {
   return <button {...props} className={`btn btn-${variant} ${props.className ?? ''}`} />;
@@ -64,3 +64,19 @@ export function Spinner({ label = 'Завантаження…' }: { label?: str
 }
 
 export const fmt = new Intl.NumberFormat('uk-UA');
+
+/**
+ * Поле пароля з кнопкою «Показати»: видно, що саме введено. Збережений пароль показати неможливо —
+ * Supabase зберігає лише його хеш.
+ */
+export function PasswordInput(props: Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>) {
+  const [shown, setShown] = useState(false);
+  return (
+    <span className="password-input">
+      <input {...props} type={shown ? 'text' : 'password'} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+      <button type="button" className="btn btn-ghost" aria-pressed={shown} title={shown ? 'Сховати пароль' : 'Показати пароль'} onClick={() => setShown((v) => !v)}>
+        {shown ? 'Сховати' : 'Показати'}
+      </button>
+    </span>
+  );
+}

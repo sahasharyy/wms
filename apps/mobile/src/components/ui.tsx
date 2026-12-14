@@ -96,3 +96,15 @@ const s = StyleSheet.create({
   bannerRight: { flexShrink: 1, textAlign: 'right' },
   bannerWarn: { color: colors.warn, fontWeight: '600' },
 });
+
+/**
+ * «Показати пароль» / «Сховати пароль» під полями пароля: видно, що саме введено.
+ * Збережений пароль показати неможливо — сервер зберігає лише його хеш.
+ */
+export function ShowPasswordToggle({ shown, onToggle }: { shown: boolean; onToggle: () => void }) {
+  return (
+    <Pressable accessibilityRole="switch" accessibilityState={{ checked: shown }} onPress={onToggle} hitSlop={12} style={{ paddingVertical: 6 }}>
+      <Text style={{ color: colors.primary, fontSize: 16, fontWeight: '600' }}>{shown ? 'Сховати пароль' : 'Показати пароль'}</Text>
+    </Pressable>
+  );
+}

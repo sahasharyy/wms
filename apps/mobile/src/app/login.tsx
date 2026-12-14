@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
-import { BigButton, colors } from '../components/ui';
+import { BigButton, ShowPasswordToggle, colors } from '../components/ui';
 import { isConfigured } from '../lib/supabase';
 import { useApp } from '../state/app';
 
@@ -9,6 +9,7 @@ export default function Login() {
   const { login, user, warehouse, status } = useApp();
   const [email, setEmail] = useState(user?.email ?? '');
   const [password, setPassword] = useState('');
+  const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,10 +53,13 @@ export default function Login() {
           value={password}
           onChangeText={setPassword}
           placeholder="Пароль"
-          secureTextEntry
+          secureTextEntry={!shown}
+          autoCapitalize="none"
+          autoCorrect={false}
           textContentType="password"
           onSubmitEditing={submit}
         />
+        <ShowPasswordToggle shown={shown} onToggle={() => setShown((v) => !v)} />
         {error && <Text style={s.error}>{error}</Text>}
         <BigButton title="Увійти" onPress={submit} busy={busy} disabled={!isConfigured || !email || !password} />
       </View>

@@ -169,7 +169,15 @@ async function pushCount(doc: string, bin: string, lines: Array<[string, number]
 }
 
 try {
-  await step('комірник не входить в адмінку', async () => {
+  await step('комірник не входить в адмінку; «Показати» відкриває введений пароль', async () => {
+    await page.goto(`${base}/login/`);
+    const pass = page.getByLabel('Пароль');
+    await pass.fill('видно-що-ввів');
+    expectEq(await pass.getAttribute('type'), 'password', 'пароль прихований');
+    await page.getByRole('button', { name: 'Показати' }).click();
+    expectEq(await pass.getAttribute('type'), 'text', 'пароль показано');
+    await page.getByRole('button', { name: 'Сховати' }).click();
+    expectEq(await pass.getAttribute('type'), 'password', 'пароль знову прихований');
     await login(stack.users.kom1!);
     await page.getByText('Веб-адмінка доступна власнику').waitFor();
     await logout();

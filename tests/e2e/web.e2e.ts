@@ -186,6 +186,10 @@ try {
     if (!(await page.evaluate(() => self.crossOriginIsolated))) throw new Error('сторінка не cross-origin isolated: expo-sqlite у вебі не запрацює');
     await page.getByPlaceholder('Email').fill(kom1.email);
     await page.getByPlaceholder('Пароль').fill('wrong');
+    if ((await page.getByPlaceholder('Пароль').getAttribute('type')) !== 'password') throw new Error('пароль не прихований');
+    await text('Показати пароль').click();
+    if ((await page.getByPlaceholder('Пароль').getAttribute('type')) === 'password') throw new Error('«Показати пароль» не спрацював');
+    await text('Сховати пароль').click();
     await text('Увійти').click();
     await text('Неправильний email або пароль').waitFor();
     await page.getByPlaceholder('Пароль').fill(kom1.password);

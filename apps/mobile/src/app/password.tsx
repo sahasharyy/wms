@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
 import { router } from 'expo-router';
 import { passwordProblem, passwordText } from '@wms/core';
-import { BigButton, colors } from '../components/ui';
+import { BigButton, ShowPasswordToggle, colors } from '../components/ui';
 import { useApp } from '../state/app';
 
 /**
@@ -17,6 +17,7 @@ export default function PasswordScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [shown, setShown] = useState(false);
   const forced = !!user?.mustChangePassword;
 
   const submit = async () => {
@@ -61,7 +62,9 @@ export default function PasswordScreen() {
           onChangeText={setCurrent}
           placeholder={passwordText.current}
           accessibilityLabel={passwordText.current}
-          secureTextEntry
+          secureTextEntry={!shown}
+          autoCapitalize="none"
+          autoCorrect={false}
           textContentType="password"
         />
         <TextInput
@@ -70,7 +73,9 @@ export default function PasswordScreen() {
           onChangeText={setNext}
           placeholder={passwordText.next}
           accessibilityLabel={passwordText.next}
-          secureTextEntry
+          secureTextEntry={!shown}
+          autoCapitalize="none"
+          autoCorrect={false}
           textContentType="newPassword"
         />
         <TextInput
@@ -79,10 +84,13 @@ export default function PasswordScreen() {
           onChangeText={setRepeat}
           placeholder={passwordText.repeat}
           accessibilityLabel={passwordText.repeat}
-          secureTextEntry
+          secureTextEntry={!shown}
+          autoCapitalize="none"
+          autoCorrect={false}
           textContentType="newPassword"
           onSubmitEditing={submit}
         />
+        <ShowPasswordToggle shown={shown} onToggle={() => setShown((v) => !v)} />
         <Text style={s.muted}>Щонайменше 8 символів; краще — фраза з кількох слів.</Text>
         {error && <Text style={s.error}>{error}</Text>}
         {done && <Text style={s.ok}>{passwordText.done}</Text>}
