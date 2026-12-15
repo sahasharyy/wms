@@ -72,7 +72,7 @@ export function StatusBanner() {
           {status.online ? uk.syncStatus.online : uk.syncStatus.offline}
           {status.syncing ? ' · синхронізація…' : ''}
         </Text>
-        <Text style={s.bannerText}>
+        <Text style={[s.bannerText, s.bannerRight]}>
           {status.pending > 0 ? uk.syncStatus.pending(status.pending) : 'Усе відправлено'}
           {status.rejected > 0 ? ` · відхилено: ${status.rejected}` : ''}
         </Text>
@@ -90,8 +90,21 @@ const s = StyleSheet.create({
   buttonText: { fontSize: 18, fontWeight: '600' },
   card: { backgroundColor: colors.card, borderRadius: 14, padding: 14, gap: 8 },
   banner: { paddingHorizontal: 14, paddingVertical: 8, gap: 2 },
-  bannerRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
-  bannerStrong: { fontWeight: '700', color: colors.text },
+  bannerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
+  bannerStrong: { fontWeight: '700', color: colors.text, flexShrink: 1 },
   bannerText: { color: colors.text },
+  bannerRight: { flexShrink: 1, textAlign: 'right' },
   bannerWarn: { color: colors.warn, fontWeight: '600' },
 });
+
+/**
+ * «Показати пароль» / «Сховати пароль» під полями пароля: видно, що саме введено.
+ * Збережений пароль показати неможливо — сервер зберігає лише його хеш.
+ */
+export function ShowPasswordToggle({ shown, onToggle }: { shown: boolean; onToggle: () => void }) {
+  return (
+    <Pressable accessibilityRole="switch" accessibilityState={{ checked: shown }} onPress={onToggle} hitSlop={12} style={{ paddingVertical: 6 }}>
+      <Text style={{ color: colors.primary, fontSize: 16, fontWeight: '600' }}>{shown ? 'Сховати пароль' : 'Показати пароль'}</Text>
+    </Pressable>
+  );
+}

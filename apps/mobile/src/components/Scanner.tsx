@@ -1,8 +1,11 @@
 import { useCallback, useRef, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { useFocusEffect } from 'expo-router';
+import { prepareWebScanner, setWebTorch } from '../lib/web-scanner';
 import { BigButton, colors } from './ui';
+
+prepareWebScanner();
 
 const SAME_CODE_PAUSE_MS = 1500;
 const ANY_CODE_PAUSE_MS = 400;
@@ -15,6 +18,18 @@ export function Scanner({ onCode, onManual }: { onCode: (raw: string) => void; o
   const [permission, requestPermission] = useCameraPermissions();
   const [focused, setFocused] = useState(true);
   const [torch, setTorch] = useState(false);
+  const [torchMissing, setTorchMissing] = useState(false);
+
+  const toggleTorch = async () => {
+    const next = !torch;
+    if (Platform.OS === 'web') {
+      // У браузері перевіряємо, чи камера взагалі має ліхтарик; CameraView отримує той самий enableTorch.
+      const supported = await setWebTorch(next);
+      setTorchMissing(!supported);
+      if (!supported) return;
+    }
+    setTorch(next);
+  };
   const [manual, setManual] = useState('');
   const last = useRef({ data: '', at: 0 });
 
@@ -59,8 +74,13 @@ export function Scanner({ onCode, onManual }: { onCode: (raw: string) => void; o
             onBarcodeScanned={handle}
           />
           <View style={s.torch}>
-            <BigButton title={torch ? 'Ліхтарик: увімк.' : 'Ліхтарик'} variant="secondary" onPress={() => setTorch((t) => !t)} />
+            <BigButton title={torch ? 'Ліхтарик: увімк.' : 'Ліхтарик'} variant="secondary" onPress={() => void toggleTorch()} />
           </View>
+          {torchMissing && (
+            <View style={s.torchNote}>
+              <Text style={s.torchNoteText}>У цьому браузері камера не дає керувати ліхтариком. Підсвітіть етикетку іншим світлом або скористайтеся застосунком.</Text>
+            </View>
+          )}
         </View>
       ) : (
         <View style={s.placeholder} />
@@ -100,9 +120,12 @@ const s = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center', gap: 12, padding: 16 },
   hint: { color: '#fff', textAlign: 'center', fontSize: 16 },
   torch: { position: 'absolute', right: 8, bottom: 8 },
+  torchNote: { position: 'absolute', left: 8, right: 8, top: 8, backgroundColor: 'rgba(17,24,39,0.85)', borderRadius: 10, padding: 10 },
+  torchNoteText: { color: '#fff', fontSize: 15 },
   manualRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   input: {
     flex: 1,
+    minWidth: 0, // інакше поле не стискається й виштовхує кнопку «Ввести» за край екрана
     minHeight: 56,
     borderRadius: 12,
     borderWidth: 1,

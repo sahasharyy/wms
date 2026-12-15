@@ -90,6 +90,40 @@ describe('local SQLite database', () => {
     db.close();
   });
 
+  test('deleted rows from the server disappear from the replica and stay gone after restart', async () => {
+    const file = tmpFile();
+    let db = openNodeDriver(file);
+    await migrate(db);
+    let replica = await SqliteReplica.open(db);
+    const doc = { id: 'd1', type: 'receipt', warehouse_id: 'w', counterpart_warehouse_id: null, status: 'open', number: 'ПР-1', note: '', external_ref: null, created_at: '2026-12-12T08:00:00Z' };
+    await replica.applyChanges(
+      [
+        { table: 'documents', seq: 1, row: doc },
+        { table: 'document_lines', seq: 2, row: { id: 'l1', document_id: 'd1', line_no: 1, product_id: 'p1', bin_id: null, qty_expected: 5 } },
+        { table: 'document_lines', seq: 3, row: { id: 'l2', document_id: 'd1', line_no: 2, product_id: 'p2', bin_id: null, qty_expected: null } },
+      ],
+      3,
+      '2026-12-12T08:00:00Z',
+    );
+    expect(replica.documentLines('d1').map((l) => l.id)).toEqual(['l1', 'l2']);
+    await replica.applyChanges(
+      [
+        { table: 'documents', seq: 4, row: { ...doc, note: 'змінено' } },
+        { table: 'deleted', seq: 5, row: { table: 'document_lines', id: 'l1' } },
+      ],
+      5,
+      '2026-12-12T08:05:00Z',
+    );
+    expect(replica.documentLines('d1').map((l) => l.id)).toEqual(['l2']);
+    db.close();
+
+    db = openNodeDriver(file);
+    replica = await SqliteReplica.open(db);
+    expect(replica.documentLines('d1').map((l) => l.id)).toEqual(['l2']);
+    expect(replica.openDocuments('w', 'receipt').map((d) => d.number)).toEqual(['ПР-1']);
+    db.close();
+  });
+
   test('failed transaction leaves nothing behind', async () => {
     const db = openNodeDriver(tmpFile());
     await migrate(db);

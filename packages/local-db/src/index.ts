@@ -167,11 +167,21 @@ export class SqliteReplica extends MemoryReplica {
     }
     this._cursor = Number((await getMeta(this.db, 'replica_cursor')) ?? '0');
     this.lastSyncAt = await getMeta(this.db, 'replica_last_sync_at');
+    this._epoch = await getMeta(this.db, 'server_epoch');
+  }
+
+  override async setEpoch(epoch: string): Promise<void> {
+    await this.db.transaction(async (tx) => setMeta(tx, 'server_epoch', epoch));
+    this._epoch = epoch;
   }
 
   override async applyChanges(changes: Change[], cursor: number, serverTime: string): Promise<void> {
     await this.db.transaction(async (tx) => {
       for (const c of changes) {
+        if (c.table === 'deleted') {
+          await tx.run('delete from replica where tbl = ? and key = ?', [c.row.table, c.row.id]);
+          continue;
+        }
         await tx.run(
           'insert into replica (tbl, key, row) values (?, ?, ?) on conflict (tbl, key) do update set row = excluded.row',
           [c.table, replicaRowKey(c.table, c.row), JSON.stringify(c.row)],
@@ -184,8 +194,8 @@ export class SqliteReplica extends MemoryReplica {
     await super.applyChanges(changes, cursor, serverTime);
   }
 
-  /** Інший склад — інша копія: стерти й почати з курсора 0. */
-  async reset(): Promise<void> {
+  /** Інший склад або відновлена база: стерти копію й почати з курсора 0 (епоха лишається). */
+  override async reset(): Promise<void> {
     await this.db.transaction(async (tx) => {
       await tx.run('delete from replica');
       await setMeta(tx, 'replica_cursor', null);

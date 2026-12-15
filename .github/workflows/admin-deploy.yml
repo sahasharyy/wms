@@ -1,0 +1,66 @@
+name: Адмінка на Cloudflare Pages
+
+# Збирає статичну адмінку і викладає її в проєкт Cloudflare Pages `wms-admin`.
+# Робоча гілка проєкту (зараз claude/relaxed-curie-p3j2z6, після злиття PR — повернути main у Pages і в
+# PRODUCTION_BRANCH нижче) — коротка адреса https://wms-admin-842.pages.dev; інші гілки — попередній
+# перегляд на адресі <гілка>.wms-admin-842.pages.dev. Потрібен секрет репозиторію CLOUDFLARE_API_TOKEN
+# (дозвіл Account → Cloudflare Pages → Edit); без нього крок викладання пропускається.
+# У збирання йдуть лише публічні адреса Supabase і publishable key (apps/admin/.env.example).
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'apps/admin/**'
+      - 'packages/core/**'
+      - 'packages/labels/**'
+      - 'package-lock.json'
+      - '.github/workflows/admin-deploy.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: admin-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: b63195dd6c787913666d879f06e3370e
+  PAGES_PROJECT: wms-admin
+  # Має збігатися з production branch проєктів wms-admin і wms-sklad у Cloudflare Pages.
+  PRODUCTION_BRANCH: claude/relaxed-curie-p3j2z6
+
+jobs:
+  deploy:
+    name: Збирання і викладання
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Збирання адмінки
+        run: |
+          cp apps/admin/.env.example apps/admin/.env.local
+          # Посилання «Сканер» веде на веб-версію складу тієї ж гілки (alias Cloudflare: гілка в нижньому регістрі, не літери й цифри → «-»).
+          if [ "$GITHUB_REF_NAME" = "$PRODUCTION_BRANCH" ]; then
+            echo "NEXT_PUBLIC_SKLAD_URL=https://wms-sklad.pages.dev/" >> apps/admin/.env.local
+          else
+            alias=$(echo "$GITHUB_REF_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | cut -c1-28 | sed 's/-*$//')
+            echo "NEXT_PUBLIC_SKLAD_URL=https://$alias.wms-sklad.pages.dev/" >> apps/admin/.env.local
+          fi
+          npm run admin:build
+      - name: Викладання в Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          BRANCH: ${{ github.ref_name }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::Секрет CLOUDFLARE_API_TOKEN не задано — адмінку зібрано, але не викладено (docs/ADMIN-DEPLOY.md)."
+            exit 0
+          fi
+          npx -y wrangler@4 pages deploy apps/admin/out --project-name "$PAGES_PROJECT" --branch "$BRANCH" --commit-hash "$GITHUB_SHA" --commit-message "$(git log -1 --pretty=%s)" | tee deploy.log
+          echo "### Адмінка викладена" >> "$GITHUB_STEP_SUMMARY"
+          grep -o 'https://[^ ]*pages.dev[^ ]*' deploy.log | tail -1 >> "$GITHUB_STEP_SUMMARY" || true

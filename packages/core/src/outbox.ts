@@ -57,12 +57,14 @@ export interface MovementDraft {
   document_id?: UUID | null;
   reason?: string | null;
   reverses_movement_id?: UUID | null;
+  unit_code?: string;
 }
 
 export interface BinCountDraft {
   document_id: UUID;
   bin_id: UUID;
   lines: Array<{ product_id: UUID; qty: number }>;
+  unit_codes?: string[];
 }
 
 export interface OutboxOptions {
@@ -105,6 +107,7 @@ export class Outbox {
         user_id: this.opts.userId(),
         device_seq: deviceSeq,
         created_at_device: now.toISOString(),
+        ...(draft.unit_code ? { unit_code: draft.unit_code } : {}),
       },
     }));
     return entry.record as MovementRecord;
@@ -129,6 +132,7 @@ export class Outbox {
         device_seq: deviceSeq,
         counted_at_device: now.toISOString(),
         lines: draft.lines.map((l) => ({ ...l })),
+        ...(draft.unit_codes ? { unit_codes: [...draft.unit_codes] } : {}),
       },
     }));
     return entry.record as BinCountRecord;
@@ -162,6 +166,13 @@ export class Outbox {
       else changed.push({ ...e, state: 'sent', server_seq: r.server_seq });
     }
     await this.storage.update(changed);
+  }
+
+  /** Після відновлення сервера з копії: прийняті записи ще раз у чергу (сервер ідемпотентний). */
+  async requeueSent(): Promise<number> {
+    const sent = (await this.storage.list()).filter((e) => e.state === 'sent');
+    await this.storage.update(sent.map(({ server_seq: _seq, ...e }) => ({ ...e, state: 'pending' }) as OutboxEntry));
+    return sent.length;
   }
 
   /** Прибрати прийняті записи, які вже враховано у знімку з сервера (server_seq ≤ курсор). */

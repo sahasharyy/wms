@@ -23,13 +23,19 @@ class Network {
   online = true;
   /** Сервер виконав push, але відповідь не дійшла до телефона. */
   dropNextPushResponse = false;
+  /** Інша база замість початкової (відновлення з копії). */
+  server: Db | null = null;
 }
 
 function transport(db: Db, user: string, net: Network): SyncTransport {
   return {
+    async epoch() {
+      if (!net.online) throw new Error('offline');
+      return rpc<string>(net.server ?? db, user, 'sync_epoch', {});
+    },
     async push(batch: PushBatch) {
       if (!net.online) throw new Error('offline');
-      const res = await rpc<PushResponse>(db, user, 'push_batch', { p_batch: batch });
+      const res = await rpc<PushResponse>(net.server ?? db, user, 'push_batch', { p_batch: batch });
       if (net.dropNextPushResponse) {
         net.dropNextPushResponse = false;
         throw new Error('connection reset');
@@ -38,7 +44,7 @@ function transport(db: Db, user: string, net: Network): SyncTransport {
     },
     async pull(warehouseId, since, limit) {
       if (!net.online) throw new Error('offline');
-      return rpc<PullResponse>(db, user, 'pull_changes', { p_warehouse_id: warehouseId, p_since: since, p_limit: limit });
+      return rpc<PullResponse>(net.server ?? db, user, 'pull_changes', { p_warehouse_id: warehouseId, p_since: since, p_limit: limit });
     },
   };
 }
@@ -215,5 +221,40 @@ describe('offline simulation', () => {
 
     const rej = await db.query<{ record_id: string }>('select record_id from rejected_records');
     expect(rej.rows).toEqual([{ record_id: bad.id }]);
+  });
+
+  test('після відновлення бази з копії телефон перезавантажує копію складу й повторно відправляє прийняте', async () => {
+    const db = await createDb();
+    const k1 = await createWarehouse(db, 'K1');
+    const u1 = await createUser(db, { warehouses: [[k1.warehouseId, 'storekeeper']] });
+    const A = phone(db, u1, k1.warehouseId, 'Телефон А');
+    const p = k1.products[0]!;
+    await A.outbox.recordMovement({ product_id: p, from_bin_id: null, to_bin_id: k1.receivingBin, qty_base: 10 });
+    expect(await A.client.sync()).toMatchObject({ accepted: 1, epochReset: false });
+
+    // Нічна копія: прихід 10 у ній є.
+    const backup = await db.clone();
+
+    // Після копії: ще 7 прийнято сервером, але відповідь на pull не дійшла — запис лишився «sent».
+    await A.outbox.recordMovement({ product_id: p, from_bin_id: null, to_bin_id: k1.receivingBin, qty_base: 7 });
+    const pull = A.client['o'].transport.pull;
+    A.client['o'].transport.pull = async () => {
+      throw new Error('connection reset');
+    };
+    await expect(A.client.sync()).rejects.toThrow('connection reset');
+    A.client['o'].transport.pull = pull;
+    expect((await A.outbox.entries()).map((e) => e.state)).toEqual(['sent']);
+
+    // Аварія й відновлення з копії: нова епоха, sync_seq відкотився.
+    await backup.exec('update public.sync_meta set epoch = gen_random_uuid()');
+    A.net.server = backup as Db;
+    const r = await A.client.sync();
+    expect(r).toMatchObject({ epochReset: true, accepted: 1, duplicates: 0 });
+    expect(nonZero(await serverBalances(backup as Db, k1.warehouseId))).toEqual(new Map([[balanceKey(p, k1.receivingBin), 17]]));
+    expect(nonZero(await A.view())).toEqual(new Map([[balanceKey(p, k1.receivingBin), 17]]));
+    expect(await A.outbox.entries()).toEqual([]);
+
+    // Наступний цикл — та сама епоха, без перезавантаження.
+    expect(await A.client.sync()).toMatchObject({ epochReset: false, accepted: 0 });
   });
 });

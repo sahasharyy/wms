@@ -9,12 +9,31 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "lib": ["ES2022", "DOM"],
-    "types": ["node"],
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ],
     "paths": {
-      "@wms/core": ["./packages/core/src/index.ts"],
-      "@wms/local-db": ["./packages/local-db/src/index.ts"]
-    }
+      "@wms/core": [
+        "./packages/core/src/index.ts"
+      ],
+      "@wms/local-db": [
+        "./packages/local-db/src/index.ts"
+      ],
+      "@wms/labels": [
+        "./packages/labels/src/index.ts"
+      ]
+    },
+    "allowImportingTsExtensions": true
   },
-  "include": ["packages/*/src", "packages/*/test", "tests"]
+  "include": [
+    "packages/*/src",
+    "packages/*/test",
+    "tests",
+    "scripts",
+    "supabase/functions/admin-users/handler.ts"
+  ]
 }

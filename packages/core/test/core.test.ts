@@ -13,6 +13,7 @@ import {
   localBalances,
   parseQr,
   toBaseQty,
+  uk,
   uuidv7,
   type BinRow,
   type PackUnitRow,
@@ -239,5 +240,27 @@ describe('document progress', () => {
       z,
     );
     expect(res).toEqual([{ product_id: 'p1', expected: 5, done: 3, status: 'partial' }]);
+  });
+});
+
+describe('uk plural', () => {
+  test('one / few / many including the teens', () => {
+    const p = (n: number) => uk.plural(n, 'операція', 'операції', 'операцій');
+    expect([1, 2, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111].map((n) => `${n} ${p(n)}`)).toEqual([
+      '1 операція',
+      '2 операції',
+      '4 операції',
+      '5 операцій',
+      '11 операцій',
+      '12 операцій',
+      '14 операцій',
+      '21 операція',
+      '22 операції',
+      '25 операцій',
+      '101 операція',
+      '111 операцій',
+    ]);
+    expect(uk.syncStatus.pending(1)).toBe('1 операція очікує відправки');
+    expect(uk.syncStatus.pending(3)).toBe('3 операції очікують відправки');
   });
 });

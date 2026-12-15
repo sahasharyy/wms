@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Тести, типи, бандл
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # Node 24: тести локальної бази використовують node:sqlite, скрипти запускаються як .ts напряму.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Тести (ядро, локальна база, схема в PGlite, етикетки)
+        run: npm test
+      - name: Перевірка типів
+        run: |
+          npm run typecheck
+          npx tsc --noEmit -p apps/mobile
+      - name: Бандл Android (Metro)
+        working-directory: apps/mobile
+        env:
+          CI: '1'
+        run: npx expo export --platform android --output-dir ../../out/android-bundle
+      - name: Етикетки на seed (PDF)
+        run: npm run labels:local
+      - name: Веб-адмінка (Next.js, статичний експорт; перевіряє й типи)
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+          NEXT_PUBLIC_SUPABASE_KEY: ci-placeholder
+        run: npm run admin:build
+
+  e2e-web:
+    name: Наскрізний вебсценарій
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Playwright не в залежностях проєкту (локально він глобальний), тож ставимо на час прогону.
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - run: npm run e2e:web -- --shots out/e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshots
+          path: out/e2e
+          if-no-files-found: ignore
+
+  e2e-admin:
+    name: Адмінка і серверні функції (Postgres + PostgREST)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Справжні Postgres і PostgREST, ті самі міграції та RLS, що й у Supabase; auth підробляє tests/stack.
+      - name: PostgreSQL і PostgREST
+        run: |
+          ls /usr/lib/postgresql/*/bin/initdb || (sudo apt-get update && sudo apt-get install -y postgresql)
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v16.8/postgrest-v16.8-linux-static-x86-64.tar.xz | tar -xJ -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - name: Серверна функція admin-users проти стенду
+        run: npm run test:stack
+      - run: npm run e2e:admin -- --shots out/e2e-admin
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-admin-screenshots
+          path: out/e2e-admin
+          if-no-files-found: ignore
