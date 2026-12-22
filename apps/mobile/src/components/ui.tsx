@@ -103,7 +103,7 @@ const s = StyleSheet.create({
  */
 export function ShowPasswordToggle({ shown, onToggle }: { shown: boolean; onToggle: () => void }) {
   return (
-    <Pressable accessibilityRole="switch" accessibilityState={{ checked: shown }} onPress={onToggle} hitSlop={12} style={{ paddingVertical: 6 }}>
+    <Pressable accessibilityRole="switch" aria-checked={shown} onPress={onToggle} hitSlop={12} style={{ paddingVertical: 6 }}>
       <Text style={{ color: colors.primary, fontSize: 16, fontWeight: '600' }}>{shown ? 'Сховати пароль' : 'Показати пароль'}</Text>
     </Pressable>
   );

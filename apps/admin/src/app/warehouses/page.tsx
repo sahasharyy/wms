@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Dialog, Field, Notice, PageHeader, Spinner } from '@/components/ui';
 import { humanError } from '@/lib/errors';
+import { createOpenFloor } from '@/lib/layout-data';
 import { useSession } from '@/lib/session';
 import { supabase } from '@/lib/supabase';
 import type { Warehouse } from '@/lib/types';
@@ -84,6 +85,7 @@ export default function WarehousesPage() {
         <WarehouseDialog
           warehouse={editing === 'new' ? null : editing}
           onClose={() => setEditing(null)}
+          onWarning={setError}
           onSaved={async () => {
             setEditing(null);
             await reload();
@@ -94,7 +96,17 @@ export default function WarehousesPage() {
   );
 }
 
-function WarehouseDialog({ warehouse, onClose, onSaved }: { warehouse: Warehouse | null; onClose(): void; onSaved(): void }) {
+function WarehouseDialog({
+  warehouse,
+  onClose,
+  onSaved,
+  onWarning,
+}: {
+  warehouse: Warehouse | null;
+  onClose(): void;
+  onSaved(): void;
+  onWarning(text: string): void;
+}) {
   const [form, setForm] = useState({
     code: warehouse?.code ?? '',
     name: warehouse?.name ?? '',
@@ -102,6 +114,7 @@ function WarehouseDialog({ warehouse, onClose, onSaved }: { warehouse: Warehouse
     width: String(warehouse?.layout_width_m ?? 50),
     height: String(warehouse?.layout_height_m ?? 30),
     active: warehouse?.is_active ?? true,
+    openFloor: false,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -122,12 +135,24 @@ function WarehouseDialog({ warehouse, onClose, onSaved }: { warehouse: Warehouse
     if (!(row.layout_width_m > 0 && row.layout_height_m > 0)) return setError('Розміри приміщення мають бути більше нуля');
     setBusy(true);
     setError(undefined);
-    const { error } = warehouse
-      ? await supabase.from('warehouses').update(row).eq('id', warehouse.id)
-      : await supabase.from('warehouses').insert(row);
-    setBusy(false);
-    if (error) setError(humanError(error));
-    else onSaved();
+    try {
+      if (warehouse) {
+        const { error } = await supabase.from('warehouses').update(row).eq('id', warehouse.id);
+        if (error) throw error;
+      } else {
+        const { data, error } = await supabase.from('warehouses').insert(row).select('id, code, layout_width_m, layout_height_m').single<Warehouse>();
+        if (error) throw error;
+        if (form.openFloor) {
+          // Склад уже створено: повторне «Зберегти» створило б його вдруге, тож про невдачу кажемо на сторінці.
+          await createOpenFloor(data).catch((e) => onWarning(`Склад ${code} створено, але єдине місце — ні: ${humanError(e)}. Натисніть «Увесь склад — одне місце» на плані складу.`));
+        }
+      }
+      onSaved();
+    } catch (e) {
+      setError(humanError(e));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -158,7 +183,15 @@ function WarehouseDialog({ warehouse, onClose, onSaved }: { warehouse: Warehouse
             <input type="checkbox" checked={form.active} onChange={(e) => setForm((f) => ({ ...f, active: e.target.checked }))} /> Активний
           </label>
         ) : (
-          <span className="field-hint">Службові зони «Приймання», «Відвантаження», «Брак», «В дорозі» з комірками створюються автоматично.</span>
+          <>
+            <label>
+              <input type="checkbox" checked={form.openFloor} onChange={(e) => setForm((f) => ({ ...f, openFloor: e.target.checked }))} /> Один відкритий простір без стелажів
+            </label>
+            {form.openFloor ? (
+              <span className="field-hint">На весь склад буде один QR-код. Сканер після нього запитає «прийняти чи відвантажити», далі скануються лише товари.</span>
+            ) : null}
+            <span className="field-hint">Службові зони «Приймання», «Відвантаження», «Брак», «В дорозі» з комірками створюються автоматично.</span>
+          </>
         )}
         <div className="dialog-footer">
           <Button type="button" onClick={onClose}>

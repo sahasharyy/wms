@@ -61,6 +61,16 @@ describe('labelItems (PDF)', () => {
     expect(labelText(items[6]!).subtitle).toBe('Коробка 12 шт · Ікс');
   });
 
+  test('увесь склад: без «В дорозі» й вимкнених; на відкритому складі — лише його код', async () => {
+    const { warehouseBins } = await import('@wms/labels');
+    const bin = (code: string, type: string, is_active = true) => ({ code, type, is_active });
+    const service = [bin('RCV', 'receiving'), bin('SHP', 'shipping'), bin('TRN', 'transit')];
+    const codes = (...storage: ReturnType<typeof bin>[]) => warehouseBins([...service, ...storage], (b) => b.type).map((b) => b.code);
+    expect(codes(bin('S1', 'storage'), bin('OLD', 'storage', false))).toEqual(['S1']);
+    expect(codes(bin('A1', 'storage'), bin('A2', 'storage'))).toEqual(['RCV', 'SHP', 'A1', 'A2']);
+    expect(codes()).toEqual(['RCV', 'SHP']);
+  });
+
   test('підпис полички: стелаж і номер; місце — лише де поличку поділено; підлога — окремо', async () => {
     const { labelItems } = await import('../scripts/labels.ts');
     const { labelText } = await import('@wms/labels');
@@ -69,7 +79,7 @@ describe('labelItems (PDF)', () => {
     });
     const items = labelItems({
       warehouse: { code: 'S1', name: 'Склад' },
-      bins: [bin('A-01-1-1', 'A-01', 1, 1), bin('A-02-3-1', 'A-02', 3, 1), bin('A-02-3-2', 'A-02', 3, 2), bin('A-M01', null, null, null)],
+      bins: [bin('A-01-1-1', 'A-01', 1, 1), bin('A-02-3-1', 'A-02', 3, 1), bin('A-02-3-2', 'A-02', 3, 2), bin('A-M01', null, null, null), bin('S1', null, null, null)],
       racks: [], products: [], packs: [],
     });
     const notes = Object.fromEntries(items.map((i) => ['code' in i ? i.code : '', labelText(i).subtitle]));
@@ -78,6 +88,8 @@ describe('labelItems (PDF)', () => {
       'A-02-3-1': 'Стелаж A-02, поличка 3, місце 1',
       'A-02-3-2': 'Стелаж A-02, поличка 3, місце 2',
       'A-M01': 'Місце без стелажа',
+      S1: 'Увесь склад: прийняття й відвантаження',
     });
+    expect(items.map((i) => labelText(i).title)).toContain('S1');
   });
 });

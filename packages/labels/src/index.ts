@@ -80,7 +80,8 @@ export function labelText(item: LabelItem): { title: string; subtitle: string } 
   switch (item.kind) {
     case 'bin':
     case 'rack':
-      return { title: `${item.warehouseCode} · ${item.code}`, subtitle: item.kind === 'rack' ? 'Стелаж' : (item.note ?? '') };
+      // Код місця збігається з кодом складу, коли весь склад — одне місце.
+      return { title: item.code === item.warehouseCode ? item.code : `${item.warehouseCode} · ${item.code}`, subtitle: item.kind === 'rack' ? 'Стелаж' : (item.note ?? '') };
     case 'product':
       return { title: item.sku, subtitle: item.name };
     case 'pack':
@@ -300,8 +301,19 @@ export function orderedBins(data: LabelData) {
   return { service, storage };
 }
 
-/** Підпис етикетки зберігання: «Стелаж A-01, поличка 2», а для підлоги — «Місце без стелажа». */
-function shelfNote(b: LabelData['bins'][number], wide: ReadonlySet<string | null>): string {
+/**
+ * Коди, потрібні на стінах складу: полички, місця без стелажа й службові зони, без «В дорозі» (такого місця немає).
+ * На відкритому складі (єдине місце зберігання) сканер просить лише код цього місця, тож і етикетка одна.
+ */
+export function warehouseBins<T extends { is_active: boolean }>(bins: T[], zoneType: (bin: T) => string | undefined): T[] {
+  const active = bins.filter((b) => b.is_active);
+  const storage = active.filter((b) => zoneType(b) === 'storage');
+  return storage.length === 1 ? storage : active.filter((b) => zoneType(b) !== 'transit');
+}
+
+/** Підпис етикетки зберігання: «Стелаж A-01, поличка 2», а для підлоги — «Місце без стелажа» чи «Увесь склад». */
+function shelfNote(b: LabelData['bins'][number], wide: ReadonlySet<string | null>, warehouseCode: string): string {
+  if (b.rack_code === null && b.code === warehouseCode) return 'Увесь склад: прийняття й відвантаження';
   if (b.rack_code === null) return 'Місце без стелажа';
   if (b.level == null) return `Стелаж ${b.rack_code}`;
   return `Стелаж ${b.rack_code}, поличка ${b.level}${wide.has(b.rack_code) ? `, місце ${b.position}` : ''}`;
@@ -315,7 +327,7 @@ export function labelItems(data: LabelData): LabelItem[] {
   const wide = new Set(data.bins.filter((b) => b.is_active && (b.position ?? 1) > 1).map((b) => b.rack_code));
   return [
     ...service.map((b): LabelItem => ({ kind: 'bin', label: b.label, warehouseCode: wh, code: b.code, note: ZONE_NAMES[b.zone_type] })),
-    ...storage.map((b): LabelItem => ({ kind: 'bin', label: b.label, warehouseCode: wh, code: b.code, note: shelfNote(b, wide) })),
+    ...storage.map((b): LabelItem => ({ kind: 'bin', label: b.label, warehouseCode: wh, code: b.code, note: shelfNote(b, wide, wh) })),
     ...[...data.racks].sort(byCode).map((r): LabelItem => ({ kind: 'rack', label: r.label, warehouseCode: wh, code: r.code })),
     ...data.products
       .filter((p) => p.is_active)

@@ -1,5 +1,6 @@
 import type { Rect, Rotation } from '@wms/core';
 import { fetchAll, supabase } from './supabase';
+import type { Warehouse } from './types';
 
 export type ZoneType = 'storage' | 'receiving' | 'shipping' | 'defect' | 'transit';
 
@@ -146,6 +147,27 @@ export async function saveFloorPlaces(places: PlacePayload[]): Promise<Array<{ i
   const { data, error } = await supabase.rpc('save_floor_places', { p_places: places });
   if (error) throw error;
   return (data as { places: Array<{ id: string; code: string }> }).places;
+}
+
+/**
+ * Відкритий склад: одне місце на все приміщення з кодом самого складу. Сканер, побачивши єдине місце зберігання,
+ * після скану його коду питає «прийняти чи відвантажити» і більше про місця не питає.
+ */
+export async function createOpenFloor(warehouse: Pick<Warehouse, 'id' | 'code' | 'layout_width_m' | 'layout_height_m'>, zone?: Zone): Promise<string> {
+  const room = { x: 0, y: 0, width: num(warehouse.layout_width_m), height: num(warehouse.layout_height_m) };
+  let target = zone;
+  if (!target) {
+    const { data, error } = await supabase
+      .from('zones')
+      .insert({ warehouse_id: warehouse.id, code: 'A', name: 'Зберігання', type: 'storage', ...room })
+      .select('id')
+      .single<{ id: string }>();
+    if (error) throw error;
+    target = { id: data.id, ...room } as Zone;
+  }
+  const { x, y, width, height } = target;
+  const [place] = await saveFloorPlaces([{ warehouse_id: warehouse.id, zone_id: target.id, code: warehouse.code, x, y, width, height }]);
+  return place!.id;
 }
 
 export const rackPayload = (r: Rack, patch: Partial<RackPayload> = {}): RackPayload => ({

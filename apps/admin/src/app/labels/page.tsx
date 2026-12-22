@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { SHEETS, labelItems, type LabelData, type LabelItem, type SheetId } from '@wms/labels';
+import { SHEETS, labelItems, warehouseBins, type LabelData, type LabelItem, type SheetId } from '@wms/labels';
 import { Button, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { humanError } from '@/lib/errors';
 import { downloadLabelsPdf, loadPrintSettings, savePrintSettings, type PrintSettings } from '@/lib/labels-pdf';
@@ -121,7 +121,8 @@ export default function LabelsPage() {
   }
 
   function chooseWholeWarehouse() {
-    setService(true);
+    // Відкритий склад — один код; інакше службові зони теж потрібні.
+    setService(warehouseBins(data?.bins ?? [], (b) => b.zone_type).some((b) => b.zone_type !== 'storage'));
     setFloor(true);
     setRacksChosen(new Set(binsByRack.map(([c]) => c)));
     setRackLabels(false);

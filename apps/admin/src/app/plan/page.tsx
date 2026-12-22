@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cm, contains, findFreeSpot, freeCode, nextRackCode, overlaps, rackFootprint, productMatchesQuery, zoneAt, DEFAULT_BIN_PATTERN, type Rect } from '@wms/core';
-import { labelItems } from '@wms/labels';
+import { labelItems, warehouseBins } from '@wms/labels';
 import { BinDetails } from '@/components/layout/BinDetails';
 import type { Selection } from '@/components/layout/PlanCanvas';
 import { FILL_LEGEND } from '@/components/layout/legend';
@@ -16,7 +16,7 @@ import { LiveStamp } from '@/components/LiveStamp';
 import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { downloadLabelsPdf, loadPrintSettings } from '@/lib/labels-pdf';
-import { ZONE_TYPE_NAMES, floorPlaces, loadLayout, planStats, rackPayload, saveFloorPlaces, saveRacks, type FloorPlace, type LayoutData, type PlacePayload, type Rack, type RackPayload, type Zone } from '@/lib/layout-data';
+import { ZONE_TYPE_NAMES, createOpenFloor, floorPlaces, loadLayout, planStats, rackPayload, saveFloorPlaces, saveRacks, type FloorPlace, type LayoutData, type PlacePayload, type Rack, type RackPayload, type Zone } from '@/lib/layout-data';
 import { useSession } from '@/lib/session';
 import { supabase } from '@/lib/supabase';
 
@@ -277,6 +277,11 @@ export default function PlanPage() {
     }, `Місце ${code} додано: перетягніть його туди, де стоїть товар`);
   }
 
+  /** Склад без стелажів і місць: один QR на все приміщення (або на вже намальовану зону зберігання). */
+  function newOpenFloor() {
+    run(async () => selectPlace(await createOpenFloor(warehouse!, targetZone())), `Увесь склад — одне місце ${warehouse!.code}: надрукуйте його QR-код`);
+  }
+
   function movePlace(id: string, x: number, y: number) {
     const p = places.find((q) => q.id === id);
     if (!p || (p.x === x && p.y === y)) return;
@@ -347,14 +352,14 @@ export default function PlanPage() {
   // ─── Етикетки ───
   /**
    * Одне місце, полички стелажа або весь склад: по одному коду на поличку, на місце без стелажа й на службову зону.
-   * Без торців стелажів (сканер чекає код полички) і без «В дорозі» (такого місця на складі немає).
+   * На відкритому складі — лише код самого складу. Без торців стелажів (сканер чекає код полички) і без «В дорозі» (такого місця на складі немає).
    */
   async function printLabels(target: { rack: Rack } | { place: FloorPlace } | 'warehouse') {
     const s = loadPrintSettings();
     const allBins = data?.bins ?? [];
     const scope =
       target === 'warehouse'
-        ? { bins: allBins.filter((b) => zones.find((z) => z.id === b.zone_id)?.type !== 'transit'), title: `Склад ${warehouse!.code}`, file: 'увесь-склад' }
+        ? { bins: warehouseBins(allBins, (b) => zones.find((z) => z.id === b.zone_id)?.type), title: `Склад ${warehouse!.code}`, file: 'увесь-склад' }
         : 'rack' in target
           ? { bins: allBins.filter((b) => b.rack_id === target.rack.id), title: `Стелаж ${target.rack.code}`, file: target.rack.code }
           : { bins: [target.place], title: `Місце ${target.place.code}`, file: target.place.code };
@@ -458,7 +463,7 @@ export default function PlanPage() {
           ))}
         </select>
         <input type="search" placeholder="Знайти артикул на плані" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Пошук артикула" />
-        <Button onClick={() => printLabels('warehouse')} disabled={!data || busy} title="PDF: по одному коду на кожну поличку, місце без стелажа та зону приймання, відвантаження і браку">
+        <Button onClick={() => printLabels('warehouse')} disabled={!data || busy} title="PDF: по одному коду на кожну поличку, місце без стелажа та зону приймання, відвантаження і браку; для складу з одним місцем — лише його код">
           Етикетки всього складу
         </Button>
         {canEdit ? (
@@ -509,6 +514,11 @@ export default function PlanPage() {
                 <Button onClick={() => openPlaceRow(place)} disabled={busy}>
                   Ряд місць…
                 </Button>
+                {racks.length === 0 && places.length === 0 ? (
+                  <Button onClick={newOpenFloor} disabled={busy} title="Один QR-код на весь склад: сканер запитає «прийняти чи відвантажити», далі скануються лише товари">
+                    Увесь склад — одне місце
+                  </Button>
+                ) : null}
                 <Button onClick={newZone} disabled={busy}>
                   Нова зона
                 </Button>

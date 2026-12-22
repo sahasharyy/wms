@@ -113,6 +113,10 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
     else void flow.manual(text);
   };
 
+  // Відкритий склад: одне місце зберігання, про полички не питаємо.
+  const openFloor = shelf.openFloor() !== null;
+  const shelfAction = !isShelfMode(mode) || !shelfStep.shelf ? null : !openFloor ? 'Змінити поличку' : mode === 'return' ? null : 'Змінити дію';
+
   const binCode = (id: UUID | null) => (id ? replica.bin(id)?.code ?? '?' : '—');
   const qtyText = (product: ProductRow, qty: number) => flow.qtyText(product, qty);
 
@@ -131,7 +135,7 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
           <Pressable
             key={x.key}
             accessibilityRole="tab"
-            accessibilityState={{ selected: mode === x.key }}
+            aria-selected={mode === x.key}
             onPress={() => void setMode(x.key)}
             style={[s.modeBtn, mode === x.key && s.modeBtnActive]}
           >
@@ -144,8 +148,8 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
         <Scanner
           onCode={onCode}
           onManual={onManual}
-          prompt={isShelfMode(mode) ? shelfPrompt(shelfStep) : undefined}
-          action={isShelfMode(mode) && mode !== 'ship' && shelfStep.shelf ? { title: 'Змінити поличку', onPress: () => void shelf.changeShelf() } : undefined}
+          prompt={isShelfMode(mode) ? shelfPrompt(shelfStep, openFloor) : undefined}
+          action={shelfAction ? { title: shelfAction, onPress: () => void shelf.changeShelf() } : undefined}
         />
 
         {message && (
@@ -154,7 +158,17 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
           </Text>
         )}
 
-        {isShelfMode(mode) && <ShelfPanel flow={shelf} step={shelfStep} />}
+        {isShelfMode(mode) && (
+          <ShelfPanel
+            flow={shelf}
+            step={shelfStep}
+            openFloor={openFloor}
+            warehouseCode={warehouseCode}
+            onChoose={(next) => {
+              if (shelf.choose(next)) setModeState(next);
+            }}
+          />
+        )}
         {!isShelfMode(mode) && unitStep.card && <UnitPanel mode={mode} card={unitStep.card} onCancel={() => units.cancel()} />}
 
         {(mode === 'receive' || (mode === 'pick' && !unitStep.card)) && (
@@ -444,21 +458,51 @@ function PickPanel({ flow, qtyText }: { flow: ScanFlow; qtyText: (p: ProductRow,
 }
 
 /** Прийняття, повернення, вивантаження: вибрана поличка й картка товару, який ще не записано. */
-function ShelfPanel({ flow, step }: { flow: ShelfFlow; step: ShelfFlowState }) {
-  const { mode, shelf, card, busy } = step;
+function ShelfPanel({
+  flow,
+  step,
+  openFloor,
+  warehouseCode,
+  onChoose,
+}: {
+  flow: ShelfFlow;
+  step: ShelfFlowState;
+  openFloor: boolean;
+  warehouseCode: string;
+  onChoose: (mode: 'receive' | 'ship') => void;
+}) {
+  const { mode, shelf, choice, card, busy } = step;
   const ship = mode === 'ship';
   const unit = card?.unit ?? null;
   const baseUnit = card?.product.base_unit || 'шт';
+  if (choice) {
+    return (
+      <Card>
+        <Text style={s.label}>Склад {warehouseCode}</Text>
+        <Text style={s.big}>Що робимо з товаром?</Text>
+        <BigButton title="Прийняти товар" onPress={() => onChoose('receive')} />
+        <BigButton title="Відвантажити товар" onPress={() => onChoose('ship')} />
+      </Card>
+    );
+  }
+  const verb = ship ? 'Відвантажити' : mode === 'return' ? 'Повернути' : 'Прийняти';
   return (
     <Card>
-      {!ship && (
+      {openFloor && (
+        <>
+          <Text style={s.label}>{ship ? 'Відвантаження зі складу' : mode === 'return' ? 'Повернення на склад' : 'Прийняття на склад'}</Text>
+          <Text style={s.big}>{shelf ? warehouseCode : 'Скануйте код складу'}</Text>
+          {shelf && !card && <Text style={s.muted}>Скануйте товари один за одним</Text>}
+        </>
+      )}
+      {!openFloor && !ship && (
         <>
           <Text style={s.label}>{mode === 'return' ? 'Повертаємо на поличку' : 'Приймаємо на поличку'}</Text>
           <Text style={s.big}>{shelf ? shelf.code : 'Скануйте поличку'}</Text>
           {shelf && !card && <Text style={s.muted}>Скануйте товари один за одним — усі ляжуть на цю поличку</Text>}
         </>
       )}
-      {ship && !card && (
+      {!openFloor && ship && !card && (
         <>
           <Text style={s.label}>Вивантаження</Text>
           <Text style={s.big}>Скануйте товар для відвантаження</Text>
@@ -476,11 +520,11 @@ function ShelfPanel({ flow, step }: { flow: ShelfFlow; step: ShelfFlowState }) {
           {!unit && card.qty !== null && <QtyEditor qty={card.qty} onChange={(n) => flow.setQty(n)} caption={flow.qtyText(card.product, card.qty)} />}
           {unit && ship && <Text style={s.line}>Кількість: {card.qty} {baseUnit}</Text>}
           {unit && !ship && <BoxQty key={unit.label} returned={mode === 'return'} qty={card.qty} onQty={(n) => flow.setQty(n)} />}
-          {ship ? (
+          {ship && !shelf ? (
             <Text style={s.next}>Тепер скануйте поличку, з якої берете{unit?.bin ? ` (за обліком ${unit.bin.code})` : ''}</Text>
           ) : (
             <BigButton
-              title={card.qty ? `${mode === 'return' ? 'Повернути' : 'Прийняти'} ${card.qty} ${baseUnit}` : 'Введіть кількість'}
+              title={card.qty ? `${verb} ${card.qty} ${baseUnit}` : 'Введіть кількість'}
               busy={busy}
               disabled={!card.qty}
               onPress={() => void flow.accept()}

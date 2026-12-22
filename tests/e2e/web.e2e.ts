@@ -650,6 +650,42 @@ try {
     if (await text(/K1|Назад до сканування/).count()) throw new Error('видно склад попереднього користувача');
   });
 
+  await step('відкритий склад: код складу → прийняти чи відвантажити → лише товари', async () => {
+    await fake.db.exec(`
+      with z as (insert into zones (warehouse_id, code, name, type, x, y, width, height)
+                 select id, 'A', 'Зберігання', 'storage', 0, 0, 50, 30 from warehouses where code = 'K2' returning id, warehouse_id)
+      insert into bins (warehouse_id, zone_id, code, x, y, width, height) select warehouse_id, id, 'K2', 0, 0, 50, 30 from z`);
+    const floor = (await fake.db.query<{ label: string }>(`select label from bins where code = 'K2'`)).rows[0]!.label;
+    const before = (await movements()).length;
+    await text('K2 · Другий склад (комірник)').click();
+    const qty = async (n: number) => {
+      await page.getByLabel('Кількість').filter({ visible: true }).fill(String(n));
+      await page.getByLabel('Кількість').filter({ visible: true }).press('Enter');
+    };
+    await text('Скануйте код складу').waitFor();
+    await manual(`B:${floor}`);
+    await text('Прийняти чи відвантажити?').waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'відкритий-склад-вибір.png') });
+    await text('Прийняти товар').click();
+    await text('Прийняття: скануйте товар').waitFor();
+    await manual('NUT-M8');
+    await qty(9);
+    await manual('BLT-M8x40');
+    await text('Прийняти 1 шт').click();
+    await text(/^Прийнято: Болт.+ → K2$/).waitFor();
+    await page.getByRole('button', { name: 'Змінити дію' }).click();
+    await text('Відвантажити товар').click();
+    await page.getByRole('tab', { name: 'Вивантаження', selected: true }).waitFor();
+    await manual('NUT-M8');
+    await qty(4);
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'відкритий-склад-відвантаження.png') });
+    await text('Відвантажити 4 шт').click();
+    await text(/^Вивантажено: .+ ← K2$/).waitFor();
+    const all = await waitFor('рухи відкритого складу', movements, (v) => v.length === before + 6);
+    const got = JSON.stringify(all.slice(before).map((m) => [m.from, m.to, m.qty]));
+    if (got !== JSON.stringify([[null, 'RCV', 9], ['RCV', 'K2', 9], [null, 'RCV', 1], ['RCV', 'K2', 1], ['K2', 'SHP', 4], ['SHP', null, 4]])) throw new Error(got);
+  });
+
   await step('камера: QR комірки з відео розпізнається (zxing-wasm з нашого сайту), приймання в RCV; ліхтарик без підтримки — пояснення', async () => {
     const rcv = (await fake.db.query<{ label: string }>(`select label from bins where code = 'RCV'`)).rows[0]!.label;
     const video = join(OUT, '..', 'wms-web-e2e-camera.y4m');

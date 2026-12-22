@@ -620,6 +620,31 @@ try {
     await dlg.getByRole('button', { name: 'Зберегти' }).click();
     await page.getByRole('heading', { name: /K9 · Склад E2E/ }).waitFor();
     expectEq(q(`select string_agg(z.code, ',' order by z.code) from zones z join warehouses w on w.id = z.warehouse_id where w.code = 'K9'`), 'DEF,RCV,SHP,TRN', 'службові зони');
+    // Відкритий склад: одна галочка — одне місце на все приміщення з кодом складу й одна етикетка для нього.
+    await page.getByRole('button', { name: 'Новий склад' }).click();
+    await dlg.getByLabel('Код').fill('F1');
+    await dlg.getByLabel('Назва').fill('Майданчик');
+    await dlg.getByLabel('Один відкритий простір без стелажів').check();
+    await dlg.getByRole('button', { name: 'Зберегти' }).click();
+    await page.getByRole('heading', { name: /F1 · Майданчик/ }).waitFor();
+    const openFloor = (wh: string) =>
+      q(`select string_agg(b.code || ' ' || b.width::int || 'x' || b.height::int, ',') from bins b join zones z on z.id = b.zone_id join warehouses w on w.id = b.warehouse_id where w.code = '${wh}' and z.type = 'storage' and b.is_active`);
+    expectEq(openFloor('F1'), 'F1 50x30', 'єдине місце відкритого складу');
+    // Те саме для вже створеного порожнього складу — кнопкою на плані; далі кнопки немає.
+    await nav('План складу');
+    await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K9 · Склад E2E' });
+    await page.getByRole('button', { name: 'Редагувати план' }).click();
+    const whole = page.getByRole('button', { name: 'Увесь склад — одне місце' });
+    await whole.click();
+    await page.getByText('Увесь склад — одне місце K9: надрукуйте його QR-код').waitFor();
+    await whole.waitFor({ state: 'detached' });
+    expectEq(openFloor('K9'), 'K9 50x30', 'єдине місце з плану');
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'відкритий-склад-план.png') });
+    await nav('Етикетки');
+    await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K9 · Склад E2E' });
+    await page.getByLabel(/Місця без стелажів/).waitFor();
+    await page.getByRole('button', { name: 'Вибрати весь склад' }).click();
+    await page.getByText(/^1 етикеток, аркушів: 1/).waitFor();
     await nav('Користувачі');
     await page.getByLabel('Роль на складі K1: Комірник 1').selectOption('warehouse_manager');
     for (let i = 0; i < 30 && q(`select role from user_warehouses uw join profiles p on p.user_id = uw.user_id where p.full_name = 'Комірник 1'`) !== 'warehouse_manager'; i++) await page.waitForTimeout(100);

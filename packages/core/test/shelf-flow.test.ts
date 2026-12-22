@@ -12,11 +12,11 @@ const L = {
 /** Нова коробка, коробка на a1, вивантажена, загублена, у дорозі до нас. */
 const U = { lamp1: 'V0000001', lamp2: 'V0000002', fresh: 'V0000003', stock: 'V0000004', shipped: 'V0000005', lost: 'V0000006', coming: 'V0000007' };
 
-function replica(): MemoryReplica {
+function replica(only?: string[]): MemoryReplica {
   const r = new MemoryReplica();
   const row = (table: Change['table'], data: Record<string, unknown>): Change => ({ table, seq: 0, row: data });
   const bin = (id: string, code: string, zone: string, extra: object = {}) =>
-    row('bins', { id, warehouse_id: WH, zone_id: zone, rack_id: null, code, label: L[id as keyof typeof L], is_active: true, ...extra });
+    row('bins', { id, warehouse_id: WH, zone_id: zone, rack_id: null, code, label: L[id as keyof typeof L], is_active: !only || only.includes(id), ...extra });
   const product = (id: string, sku: string, name: string, extra: object = {}) =>
     row('products', { id, sku, name, base_unit: 'шт', label: L[id as keyof typeof L], is_active: true, ...extra });
   const unit = (label: string, status: string, qty: number, bin_id: string | null) =>
@@ -308,6 +308,102 @@ describe('повернення: як прийняття', () => {
     await flow.accept();
     expect(recorded[1]!.map((m) => m.reason ?? null)).toEqual(['returned', null]);
     expect(flow.state.shelf?.id).toBe('a2');
+  });
+});
+
+describe('відкритий склад: одне місце на весь склад', () => {
+  // Діють лише a1 (єдине місце зберігання) і службові комірки.
+  const open = replica(['a1', 'rcv', 'shp', 'trn']);
+  beforeEach(() => {
+    flow = new ShelfFlow(open, WH, {
+      record: async (d) => {
+        recorded.push(d);
+        balances = applyMovements(balances, d);
+      },
+      confirm: async (title) => (confirms.push(title), answers.shift() ?? false),
+      signal: (ok, text) => void signals.push({ ok, text }),
+      balances: () => balances,
+      unsynced: () => recorded.flat(),
+      now: () => (clock += 10_000),
+    });
+  });
+
+  test('код складу → вибір → товари один за одним, без жодної полички', async () => {
+    expect(shelfPrompt(flow.state, true)).toBe('Скануйте код складу');
+    await flow.scan(unit('lamp', 'lamp1'));
+    expect(last()).toEqual({ ok: false, text: shelfText.floorFirst });
+    await flow.scan(bin('a1'));
+    expect(shelfPrompt(flow.state, true)).toBe('Прийняти чи відвантажити?');
+    await flow.scan(unit('lamp', 'lamp1'));
+    expect(last()).toEqual({ ok: false, text: shelfText.chooseFirst });
+    expect(flow.choose('receive')).toBe(true);
+    expect(shelfPrompt(flow.state, true)).toBe('Прийняття: скануйте товар');
+    await flow.scan(unit('lamp', 'lamp1'));
+    await flow.scan(unit('lamp', 'lamp2'));
+    expect(recorded.map((d) => [d[0]!.from_bin_id, d[0]!.to_bin_id])).toEqual([[null, 'a1'], [null, 'a1']]);
+
+    await flow.scan(bin('a1'));
+    flow.choose('ship');
+    expect(shelfPrompt(flow.state, true)).toBe('Відвантаження: скануйте товар');
+    await flow.scan(unit('lamp', 'lamp1'));
+    await flow.scan(unit('paint', 'stock'));
+    expect(recorded.slice(2)).toEqual([
+      [{ product_id: 'lamp', from_bin_id: 'a1', to_bin_id: null, qty_base: 1, unit_code: U.lamp1, reason: 'unit_shipped' }],
+      [{ product_id: 'paint', from_bin_id: 'a1', to_bin_id: null, qty_base: 30, unit_code: U.stock, reason: 'unit_shipped' }],
+    ]);
+    expect(confirms).toEqual([]);
+  });
+
+  test('товар без наклейки: наступний товар, кнопка чи «Змінити дію» записують; понад облік питає', async () => {
+    await flow.scan(bin('a1'));
+    flow.choose('ship');
+    await flow.scan(goods('bolt'));
+    flow.setQty(20);
+    await flow.scan(goods('nut'));
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.map((m) => [m.from_bin_id, m.to_bin_id, m.qty_base])).toEqual([['a1', 'shp', 20], ['shp', null, 20]]);
+    // Гайок на складі за обліком немає: без згоди не пишемо й не губимо картку.
+    await flow.changeShelf();
+    expect(confirms).toEqual([flowText.overBookTitle]);
+    expect(flow.state).toMatchObject({ shelf: { id: 'a1' }, card: { product: { id: 'nut' } } });
+    answers.push(true);
+    await flow.accept();
+    expect(recorded).toHaveLength(2);
+    await flow.scan(goods('bolt'));
+    await flow.changeShelf();
+    expect(recorded).toHaveLength(3);
+    expect(flow.state).toMatchObject({ choice: { id: 'a1' }, shelf: null, card: null });
+  });
+
+  test('код складу, що лишився в кадрі, не питає вдруге; відмова не лишає картки', async () => {
+    let t = 0;
+    flow = new ShelfFlow(open, WH, {
+      record: async (d) => void recorded.push(d), confirm: async () => false, signal: (ok, text) => void signals.push({ ok, text }),
+      balances: () => balances, unsynced: () => recorded.flat(), now: () => t,
+    });
+    await flow.scan(bin('a1'));
+    t = 8000;
+    flow.choose('ship');
+    t = 9000;
+    await flow.scan(bin('a1'));
+    expect(flow.state).toMatchObject({ mode: 'ship', shelf: { id: 'a1' }, choice: null });
+    await flow.scan(unit('paint', 'fresh'));
+    expect(last()).toEqual({ ok: false, text: unitText.notInStock });
+    expect(flow.state.card).toBeNull();
+  });
+
+  test('повернення не питає; службові комірки не потрібні; ручне введення коду', async () => {
+    await flow.scan(bin('rcv'));
+    expect(last()).toEqual({ ok: false, text: shelfText.floorFirst });
+    await flow.setMode('return');
+    await flow.manual('A-01-1-1');
+    expect(flow.state).toMatchObject({ choice: null, shelf: { id: 'a1' } });
+    expect(shelfPrompt(flow.state, true)).toBe('Повернення: скануйте товар');
+    await flow.setMode('ship');
+    await flow.manual('A-01-1-1');
+    expect(flow.state.choice?.id).toBe('a1');
+    expect(await flow.setMode('receive')).toBe(true);
+    expect(flow.state.choice).toBeNull();
   });
 });
 
