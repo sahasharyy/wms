@@ -618,10 +618,12 @@ function ProductLine({ product }: { product: ProductRow }) {
 function QtyEditor({ qty, onChange, caption }: { qty: number; onChange: (n: number) => void; caption: string }) {
   const [text, setText] = useState(String(qty));
   useEffect(() => setText(String(qty)), [qty]);
-  const submit = () => {
-    const n = Number.parseInt(text, 10);
+  // Кількість діє одразу під час набору: на цифровій клавіатурі iPhone немає Enter, а в браузері немає onEndEditing.
+  const type = (value: string) => {
+    const digits = value.replace(/[^0-9]/g, '');
+    setText(digits);
+    const n = Number.parseInt(digits, 10);
     if (Number.isFinite(n) && n > 0) onChange(n);
-    else setText(String(qty));
   };
   return (
     <View style={s.qtyWrap}>
@@ -630,9 +632,8 @@ function QtyEditor({ qty, onChange, caption }: { qty: number; onChange: (n: numb
         <TextInput
           style={s.qtyInput}
           value={text}
-          onChangeText={(t) => setText(t.replace(/[^0-9]/g, ''))}
-          onEndEditing={submit}
-          onSubmitEditing={submit}
+          onChangeText={type}
+          onBlur={() => setText(String(qty))}
           keyboardType="number-pad"
           selectTextOnFocus
           accessibilityLabel="Кількість"
@@ -675,6 +676,7 @@ const s = StyleSheet.create({
   stepBtn: { width: 64 },
   qtyInput: {
     flex: 1,
+    minWidth: 0, // інакше в браузері поле виштовхує «+» за край екрана
     minHeight: 56,
     borderRadius: 12,
     borderWidth: 1,

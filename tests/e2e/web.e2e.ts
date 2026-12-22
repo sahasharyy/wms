@@ -227,7 +227,6 @@ try {
     await manual('BLT-M8x40');
     await text('Болт М8×40 DIN 933').waitFor();
     await page.getByLabel('Кількість').fill('205');
-    await page.getByLabel('Кількість').press('Enter');
     await text('2 × Коробка + 5 шт (205 шт)').waitFor();
     await text('Прийняти 205 шт').click();
     await text(/^Прийнято: Болт/).waitFor();
@@ -254,7 +253,6 @@ try {
     await text('Куди покласти (підказка)').waitFor();
     await text('A-01-1-1 — порожня').waitFor();
     await page.getByLabel('Кількість').fill('120');
-    await page.getByLabel('Кількість').press('Enter');
     await manual('A-01-1-1');
     await text(/^Перенесено: Болт/).waitFor();
     // Джерело лишається активним.
@@ -290,7 +288,6 @@ try {
     await text('Болт М8×40 DIN 933 — 0 / 200 шт').waitFor();
     await manual('BLT-M8x40');
     await page.getByLabel('Кількість').fill('150');
-    await page.getByLabel('Кількість').press('Enter');
     await text('Прийняти 150 шт').click();
     // Спершу з черги телефона, потім — із підсумків сервера після синхронізації.
     await text('Болт М8×40 DIN 933 — 150 / 200 шт').waitFor();
@@ -443,13 +440,11 @@ try {
     await manual('A-01-2-1');
     await manual('NUT-M8');
     await page.getByLabel('Кількість').filter({ visible: true }).fill('9');
-    await page.getByLabel('Кількість').filter({ visible: true }).press('Enter');
     await text('Прийняти 9 шт').click();
     await text(/^Прийнято: .+ → A-01-2-1$/).waitFor();
     await page.getByRole('tab', { name: 'Вивантаження' }).click();
     await manual('NUT-M8');
     await page.getByLabel('Кількість').filter({ visible: true }).fill('9');
-    await page.getByLabel('Кількість').filter({ visible: true }).press('Enter');
     await manual('A-01-2-1');
     await text(/^Вивантажено: .+ ← A-01-2-1$/).waitFor();
     const all = await waitFor('чотири рухи', movements, (v) => v.length === before + 4);
@@ -467,6 +462,9 @@ try {
     await page.getByRole('tab', { name: 'Вивантаження' }).click();
     await manual('NUT-M8');
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'вивантаження-з-приймання.png') });
+    // Крокер кількості вміщується в екран разом із «+».
+    const plus = (await page.getByRole('button', { name: '+', exact: true }).filter({ visible: true }).boundingBox())!;
+    if (plus.x + plus.width > 412) throw new Error(`«+» за краєм екрана: ${JSON.stringify(plus)}`);
     await page.getByRole('button', { name: /^Відвантажити 1 шт з RCV$/ }).click();
     await text(/^Вивантажено: .+ ← RCV$/).waitFor();
     const more = await waitFor('ще три рухи', movements, (v) => v.length === before + 7);
@@ -490,7 +488,6 @@ try {
     await manual('A-01-1-1');
     await manual('BLT-M8x40');
     await page.getByLabel('Кількість').filter({ visible: true }).fill('88');
-    await page.getByLabel('Кількість').filter({ visible: true }).press('Enter');
     await text('Показати облік').click();
     await text(/^Болт М8×40 DIN 933 — /).waitFor();
     await text('Комірку перераховано').click();
@@ -580,7 +577,6 @@ try {
       await text('Поличка RCV').waitFor();
       await manual('BLT-M8x40');
       await page.getByLabel('Кількість').fill('7');
-      await page.getByLabel('Кількість').press('Enter');
       await text('Прийняти 7 шт').click();
       await text(/^Прийнято: Болт/).waitFor();
       await text(/^1 операці/).waitFor();
@@ -671,7 +667,6 @@ try {
     await text('K2 · Другий склад (комірник)').click();
     const qty = async (n: number) => {
       await page.getByLabel('Кількість').filter({ visible: true }).fill(String(n));
-      await page.getByLabel('Кількість').filter({ visible: true }).press('Enter');
     };
     await text('Скануйте код складу').waitFor();
     await manual(`B:${floor}`);
