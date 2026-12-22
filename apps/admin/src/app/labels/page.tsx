@@ -120,6 +120,13 @@ export default function LabelsPage() {
     }
   }
 
+  function chooseWholeWarehouse() {
+    setService(true);
+    setFloor(true);
+    setRacksChosen(new Set(binsByRack.map(([c]) => c)));
+    setRackLabels(true);
+  }
+
   const toggleRack = (code: string) =>
     setRacksChosen((s) => {
       const n = new Set(s);
@@ -150,6 +157,9 @@ export default function LabelsPage() {
             <Spinner />
           ) : (
             <>
+              <div>
+                <Button onClick={chooseWholeWarehouse}>Вибрати весь склад</Button>
+              </div>
               <label>
                 <input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> Службові комірки (приймання, відвантаження, брак, в дорозі)
               </label>

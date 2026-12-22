@@ -345,24 +345,36 @@ export default function PlanPage() {
   }
 
   // ─── Етикетки ───
-  /** Стелаж з усіма комірками або одне місце без стелажа. */
-  async function printLabels(target: { rack: Rack } | { place: FloorPlace }) {
+  /** Стелаж з усіма комірками, одне місце без стелажа або весь склад: службові комірки, місця, стелажі. */
+  async function printLabels(target: { rack: Rack } | { place: FloorPlace } | 'warehouse') {
     const s = loadPrintSettings();
-    const r = 'rack' in target ? target.rack : undefined;
-    const bins = 'rack' in target ? (data?.bins ?? []).filter((b) => b.rack_id === target.rack.id) : [target.place];
-    const { code, zone_id } = 'rack' in target ? target.rack : target.place;
-    const zoneCode = zones.find((z) => z.id === zone_id)?.code ?? '';
+    const allBins = data?.bins ?? [];
+    const scope =
+      target === 'warehouse'
+        ? { bins: allBins, racks, title: `Склад ${warehouse!.code}`, file: 'увесь-склад' }
+        : 'rack' in target
+          ? { bins: allBins.filter((b) => b.rack_id === target.rack.id), racks: [target.rack], title: `Стелаж ${target.rack.code}`, file: target.rack.code }
+          : { bins: [target.place], racks: [], title: `Місце ${target.place.code}`, file: target.place.code };
+    const zoneById = new Map(zones.map((z) => [z.id, z]));
+    const rackCodes = new Map(racks.map((r) => [r.id, r.code]));
     const items = labelItems({
       warehouse: warehouse!,
-      bins: bins.map((b) => ({ code: b.code, label: b.label, is_active: b.is_active, zone_code: zoneCode, zone_type: 'storage', rack_code: r?.code ?? null })),
-      racks: r ? [{ code: r.code, label: r.label }] : [],
+      bins: scope.bins.map((b) => ({
+        code: b.code,
+        label: b.label,
+        is_active: b.is_active,
+        zone_code: zoneById.get(b.zone_id)?.code ?? '',
+        zone_type: zoneById.get(b.zone_id)?.type ?? 'storage',
+        rack_code: (b.rack_id && rackCodes.get(b.rack_id)) || null,
+      })),
+      racks: scope.racks.map((r) => ({ code: r.code, label: r.label })),
       products: [],
       packs: [],
     });
     const sheet = s.sheet === 'a4-5x13' ? 'a4-3x8' : s.sheet;
     setBusy(true);
     try {
-      await downloadLabelsPdf(items, { sheet, offsetX: s.offsetX, offsetY: s.offsetY, title: `${r ? 'Стелаж' : 'Місце'} ${code}` }, `етикетки-${warehouse!.code}-${code}.pdf`);
+      await downloadLabelsPdf(items, { sheet, offsetX: s.offsetX, offsetY: s.offsetY, title: scope.title }, `етикетки-${warehouse!.code}-${scope.file}.pdf`);
     } catch (e) {
       setError(humanError(e));
     } finally {
@@ -441,6 +453,9 @@ export default function PlanPage() {
           ))}
         </select>
         <input type="search" placeholder="Знайти артикул на плані" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Пошук артикула" />
+        <Button onClick={() => printLabels('warehouse')} disabled={!data || busy} title="PDF з етикетками всіх комірок, місць без стелажів і стелажів">
+          Етикетки всього складу
+        </Button>
         {canEdit ? (
           <Button variant={editing ? 'primary' : 'default'} onClick={() => setEditing((v) => !v)} aria-pressed={editing}>
             {editing ? 'Редагування: увімкнено' : 'Редагувати план'}
