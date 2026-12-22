@@ -473,10 +473,20 @@ try {
   });
 
   await step('сторінка етикеток: увесь склад у PDF', async () => {
-    // По одному коду на поличку й місце без стелажа — з плану й зі сторінки однаково; службові зони — окремою галочкою.
+    // По одному коду на поличку й місце без стелажа — з плану й зі сторінки однаково; службові зони — окремою галочкою на кожну.
     const k1 = `warehouse_id = (select id from warehouses where code = 'K1')`;
     const expected = Number(q(`select count(*) from bins b join zones z on z.id = b.zone_id where b.is_active and z.type = 'storage' and b.${k1}`));
-    const [whole] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Етикетки всього складу' }).click()]);
+    await page.getByRole('button', { name: 'Етикетки всього складу' }).click();
+    const choice = page.getByRole('dialog');
+    await choice.getByText(`Етикеток: ${expected}`, { exact: true }).waitFor();
+    if (await choice.getByLabel(/В дорозі/).count()) throw new Error('«В дорозі» друкувати не можна');
+    await choice.getByLabel(/RCV · Приймання/).check();
+    await choice.getByLabel(/DEF · Брак/).check();
+    await choice.getByText(`Етикеток: ${expected + 2}`, { exact: true }).waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'етикетки-зони-план.png') });
+    await choice.getByLabel(/RCV · Приймання/).uncheck();
+    await choice.getByLabel(/DEF · Брак/).uncheck();
+    const [whole] = await Promise.all([page.waitForEvent('download'), choice.getByRole('button', { name: 'Завантажити PDF' }).click()]);
     expectEq((await PDFDocument.load(readFileSync(await whole.path()))).getPageCount(), Math.ceil(expected / 24), 'аркушів на весь склад');
 
     await nav('Етикетки');
@@ -490,8 +500,13 @@ try {
     await page.getByLabel(/Місця без стелажів/).uncheck();
     await page.getByRole('button', { name: 'Вибрати весь склад' }).click();
     expectEq(await count(), expected, 'етикеток на весь склад');
-    await page.getByLabel(/Зони приймання, відвантаження і браку/).check();
-    expectEq(await count(), expected + 3, 'разом зі службовими зонами');
+    for (const [n, zone] of [/RCV · Приймання/, /SHP · Відвантаження/, /DEF · Брак/].entries()) {
+      await page.getByLabel(zone).check();
+      expectEq(await count(), expected + n + 1, `етикеток із зоною ${zone}`);
+    }
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'етикетки-зони-сторінка.png') });
+    await page.getByLabel(/SHP · Відвантаження/).uncheck();
+    expectEq(await count(), expected + 2, 'зони незалежні одна від одної');
     const text = await page.getByText(/етикеток, аркушів/).innerText();
     const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Завантажити PDF' }).click()]);
     const pdf = await PDFDocument.load(readFileSync(await dl.path()));
@@ -644,8 +659,7 @@ try {
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'відкритий-склад-план.png') });
     await nav('Етикетки');
     await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K9 · Склад E2E' });
-    await page.getByLabel(/Місця без стелажів/).waitFor();
-    await page.getByRole('button', { name: 'Вибрати весь склад' }).click();
+    await page.getByLabel(/A · Зберігання/).check();
     await page.getByText(/^1 етикеток, аркушів: 1/).waitFor();
     await nav('Користувачі');
     await page.getByLabel('Роль на складі K1: Комірник 1').selectOption('warehouse_manager');

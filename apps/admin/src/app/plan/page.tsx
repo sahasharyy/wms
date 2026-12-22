@@ -9,6 +9,8 @@ import type { Selection } from '@/components/layout/PlanCanvas';
 import { FILL_LEGEND } from '@/components/layout/legend';
 import { PlacePanel } from '@/components/layout/PlacePanel';
 import { RackPanel } from '@/components/layout/RackPanel';
+import { ZoneLabelsDialog } from '@/components/layout/ZoneLabelsDialog';
+import { printableZones } from '@/components/ZoneChecks';
 import { RowDialog, type Obstacle, type RowDefaults, type RowResult } from '@/components/layout/RowDialog';
 import { ZonePanel } from '@/components/layout/ZonePanel';
 import { Button, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
@@ -109,11 +111,16 @@ export default function PlanPage() {
   const places = useMemo(() => floorPlaces(data?.bins ?? []), [data]);
   const binCodes = useMemo(() => new Map((data?.bins ?? []).map((b) => [b.id, b.code])), [data]);
 
+  const [choosingLabels, setChoosingLabels] = useState(false);
+
   if (!warehouse) return <Notice kind="warning">Немає доступних складів.</Notice>;
 
   const zones = data?.zones ?? [];
   const racks = data?.racks ?? [];
   const storageZones = zones.filter((z) => z.type === 'storage');
+  const labelZones = printableZones(
+    zones.map((z) => ({ key: z.id, code: z.code, type: z.type, count: (data?.bins ?? []).filter((b) => b.is_active && b.zone_id === z.id).length })),
+  );
   const room: Rect = { x: 0, y: 0, width: warehouse.layout_width_m, height: warehouse.layout_height_m };
   const rack = selection?.kind === 'rack' ? racks.find((r) => r.id === selection.id) : undefined;
   const zone = selection?.kind === 'zone' ? zones.find((z) => z.id === selection.id) : undefined;
@@ -351,18 +358,19 @@ export default function PlanPage() {
 
   // ─── Етикетки ───
   /**
-   * Одне місце, полички стелажа або весь склад: по одному коду на поличку й на місце без стелажа.
-   * Зони приймання, відвантаження й браку та торці стелажів друкують за потреби на сторінці «Етикетки».
+   * Одне місце, полички стелажа або вибрані зони складу: по одному коду на поличку, місце без стелажа й службову зону.
+   * Торці стелажів друкують за потреби на сторінці «Етикетки».
    */
-  async function printLabels(target: { rack: Rack } | { place: FloorPlace } | 'warehouse') {
+  async function printLabels(target: { rack: Rack } | { place: FloorPlace } | { zoneIds: ReadonlySet<string> }) {
     const s = loadPrintSettings();
     const allBins = data?.bins ?? [];
-    const storageIds = new Set(storageZones.map((z) => z.id));
-    const storageBins = allBins.filter((b) => b.is_active && storageIds.has(b.zone_id));
-    if (target === 'warehouse' && storageBins.length === 0) return setError('На складі ще немає поличок і місць зберігання');
     const scope =
-      target === 'warehouse'
-        ? { bins: storageBins, title: `Склад ${warehouse!.code}`, file: 'увесь-склад' }
+      'zoneIds' in target
+        ? {
+            bins: allBins.filter((b) => target.zoneIds.has(b.zone_id)),
+            title: `Склад ${warehouse!.code}`,
+            file: labelZones.filter((z) => target.zoneIds.has(z.key)).map((z) => z.code).join('-'),
+          }
         : 'rack' in target
           ? { bins: allBins.filter((b) => b.rack_id === target.rack.id), title: `Стелаж ${target.rack.code}`, file: target.rack.code }
           : { bins: [target.place], title: `Місце ${target.place.code}`, file: target.place.code };
@@ -466,7 +474,7 @@ export default function PlanPage() {
           ))}
         </select>
         <input type="search" placeholder="Знайти артикул на плані" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Пошук артикула" />
-        <Button onClick={() => printLabels('warehouse')} disabled={!data || busy} title="PDF: по одному коду на кожну поличку й місце без стелажа. Зони приймання, відвантаження і браку — галочкою на сторінці «Етикетки»">
+        <Button onClick={() => setChoosingLabels(true)} disabled={!data || busy} title="PDF: по одному коду на кожну поличку й місце; які зони друкувати — оберете галочками">
           Етикетки всього складу
         </Button>
         {canEdit ? (
@@ -648,6 +656,19 @@ export default function PlanPage() {
           </aside>
         </div>
       )}
+
+      {choosingLabels ? (
+        <ZoneLabelsDialog
+          warehouseCode={warehouse.code}
+          zones={labelZones}
+          busy={busy}
+          onClose={() => setChoosingLabels(false)}
+          onPrint={(zoneIds) => {
+            setChoosingLabels(false);
+            void printLabels({ zoneIds });
+          }}
+        />
+      ) : null}
 
       {rowDefaults ? (
         <RowDialog

@@ -6,6 +6,8 @@ import { Button, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui
 import { humanError } from '@/lib/errors';
 import { downloadLabelsPdf, loadPrintSettings, savePrintSettings, type PrintSettings } from '@/lib/labels-pdf';
 import { SkuBatchPrint } from '@/components/labels/SkuBatchPrint';
+import { ZoneChecks, printableZones, type ZoneOption } from '@/components/ZoneChecks';
+import type { ZoneType } from '@/lib/layout-data';
 import { useSession } from '@/lib/session';
 import { fetchAll, supabase } from '@/lib/supabase';
 
@@ -39,8 +41,24 @@ async function loadCatalogLabels(): Promise<Pick<LabelData, 'products' | 'packs'
   };
 }
 
-/** Місце без стелажа: підлогова комірка зони зберігання. */
-const isFloorPlace = (b: LabelData['bins'][number]) => b.is_active && b.zone_type === 'storage' && b.rack_code === null;
+/** Зона з тим, що в ній друкувати: стелажі й кількість комірок поза стелажами (місця на підлозі, службова комірка). */
+interface ZoneGroup extends ZoneOption {
+  racks: string[];
+  loose: number;
+}
+
+function groupByZone(bins: BinRow[]): ZoneGroup[] {
+  const groups = new Map<string, ZoneGroup>();
+  for (const b of bins) {
+    if (!b.is_active) continue;
+    let g = groups.get(b.zone_code);
+    if (!g) groups.set(b.zone_code, (g = { key: b.zone_code, code: b.zone_code, type: b.zone_type as ZoneType, count: 0, racks: [], loose: 0 }));
+    g.count++;
+    if (b.rack_code === null) g.loose++;
+    else if (!g.racks.includes(b.rack_code)) g.racks.push(b.rack_code);
+  }
+  return printableZones([...groups.values()]);
+}
 
 export default function LabelsPage() {
   const { warehouses } = useSession();
@@ -48,9 +66,9 @@ export default function LabelsPage() {
   const [data, setData] = useState<Pick<LabelData, 'bins' | 'racks'>>();
   const [catalog, setCatalog] = useState<Pick<LabelData, 'products' | 'packs'>>();
   const [error, setError] = useState<string>();
-  const [service, setService] = useState(false);
+  /** Зони, з яких друкуються комірки поза стелажами. */
+  const [looseZones, setLooseZones] = useState<Set<string>>(new Set());
   const [racksChosen, setRacksChosen] = useState<Set<string>>(new Set());
-  const [floor, setFloor] = useState(false);
   const [rackLabels, setRackLabels] = useState(false);
   const [withCatalog, setWithCatalog] = useState(false);
   const [settings, setSettings] = useState<PrintSettings>({ sheet: 'a4-3x8', offsetX: 0, offsetY: 0 });
@@ -72,6 +90,7 @@ export default function LabelsPage() {
     if (!warehouseId) return;
     setData(undefined);
     setRacksChosen(new Set());
+    setLooseZones(new Set());
     loadWarehouseLabels(warehouseId).then(setData, (e) => setError(humanError(e)));
   }, [warehouseId]);
   useEffect(() => {
@@ -84,14 +103,14 @@ export default function LabelsPage() {
     return [...m].sort(([a], [b]) => a.localeCompare(b, 'uk', { numeric: true }));
   }, [data]);
 
-  const floorCount = useMemo(() => (data?.bins ?? []).filter(isFloorPlace).length, [data]);
+  const zoneGroups = useMemo(() => groupByZone(data?.bins ?? []), [data]);
 
   const smallSheet = settings.sheet === 'a4-5x13';
   const items: LabelItem[] = useMemo(() => {
     if (!data || !warehouse) return [];
     const bins = smallSheet
       ? []
-      : data.bins.filter((b) => (isFloorPlace(b) ? floor : b.rack_code !== null ? racksChosen.has(b.rack_code) : b.zone_type !== 'storage' && b.zone_type !== 'transit' && service));
+      : data.bins.filter((b) => (b.rack_code !== null ? racksChosen.has(b.rack_code) : looseZones.has(b.zone_code)));
     return labelItems({
       warehouse,
       bins,
@@ -99,7 +118,7 @@ export default function LabelsPage() {
       products: withCatalog ? (catalog?.products ?? []) : [],
       packs: withCatalog ? (catalog?.packs ?? []) : [],
     });
-  }, [data, warehouse, smallSheet, racksChosen, service, floor, rackLabels, withCatalog, catalog]);
+  }, [data, warehouse, smallSheet, racksChosen, looseZones, rackLabels, withCatalog, catalog]);
 
   const perPage = SHEETS[settings.sheet].cols * SHEETS[settings.sheet].rows;
   const pages = Math.ceil((items.length + skip) / perPage);
@@ -122,11 +141,31 @@ export default function LabelsPage() {
 
   function chooseWholeWarehouse() {
     // Щоденній роботі досить поличок і місць; службові зони й торці стелажів — окремими галочками.
-    setService(false);
-    setFloor(true);
+    setLooseZones(new Set(zoneGroups.filter((z) => z.type === 'storage').map((z) => z.key)));
     setRacksChosen(new Set(binsByRack.map(([c]) => c)));
     setRackLabels(false);
   }
+
+  const zoneChosen = (z: ZoneGroup) => (z.loose === 0 || looseZones.has(z.key)) && z.racks.every((r) => racksChosen.has(r));
+
+  /** Галочка зони вмикає чи вимикає все в ній: і стелажі, і місця поза ними. */
+  function toggleZone(z: ZoneGroup) {
+    const on = !zoneChosen(z);
+    const apply = (codes: string[]) => (current: Set<string>) => {
+      const next = new Set(current);
+      for (const c of codes) if (on) next.add(c); else next.delete(c);
+      return next;
+    };
+    setRacksChosen(apply(z.racks));
+    setLooseZones(apply(z.loose ? [z.key] : []));
+  }
+
+  const toggleLoose = (key: string) =>
+    setLooseZones((s) => {
+      const next = new Set(s);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
 
   const toggleRack = (code: string) =>
     setRacksChosen((s) => {
@@ -153,7 +192,12 @@ export default function LabelsPage() {
             </select>
           </Field>
           {smallSheet ? (
-            <Notice kind="warning">На аркуші 5×13 QR лише 18 мм: замало для комірок на висоті, тому тут друкуються тільки товари й упаковки.</Notice>
+            <>
+              <Notice kind="warning">На аркуші 5×13 QR лише 18 мм: замало для комірок на висоті, тому тут друкуються тільки товари й упаковки.</Notice>
+              <div>
+                <Button onClick={() => setSettings((s) => ({ ...s, sheet: 'a4-3x8' }))}>Друкувати полички й зони: аркуш 3×8</Button>
+              </div>
+            </>
           ) : !data ? (
             <Spinner />
           ) : (
@@ -161,15 +205,15 @@ export default function LabelsPage() {
               <div>
                 <Button onClick={chooseWholeWarehouse}>Вибрати весь склад</Button>
               </div>
-              <label>
-                <input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> Зони приймання, відвантаження і браку{' '}
-                <span className="muted">(за потреби: товар чекає біля воріт, збирають замовлення, відкладають брак)</span>
-              </label>
-              {floorCount ? (
-                <label>
-                  <input type="checkbox" checked={floor} onChange={(e) => setFloor(e.target.checked)} /> Місця без стелажів <span className="muted">({floorCount})</span>
-                </label>
-              ) : null}
+              <ZoneChecks zones={zoneGroups} isChecked={zoneChosen} onToggle={toggleZone} />
+              {zoneGroups
+                .filter((z) => z.type === 'storage' && z.loose > 0 && z.racks.length > 0)
+                .map((z) => (
+                  <label key={z.key}>
+                    <input type="checkbox" checked={looseZones.has(z.key)} onChange={() => toggleLoose(z.key)} /> Місця без стелажів, зона {z.code}{' '}
+                    <span className="muted">({z.loose})</span>
+                  </label>
+                ))}
               <div className="stack" style={{ gap: '0.25rem' }}>
                 <div className="row" style={{ alignItems: 'center' }}>
                   <span>Полички стелажів:</span>
