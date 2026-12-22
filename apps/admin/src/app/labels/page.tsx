@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { SHEETS, labelItems, warehouseBins, type LabelData, type LabelItem, type SheetId } from '@wms/labels';
+import { SHEETS, labelItems, type LabelData, type LabelItem, type SheetId } from '@wms/labels';
 import { Button, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { humanError } from '@/lib/errors';
 import { downloadLabelsPdf, loadPrintSettings, savePrintSettings, type PrintSettings } from '@/lib/labels-pdf';
@@ -48,7 +48,7 @@ export default function LabelsPage() {
   const [data, setData] = useState<Pick<LabelData, 'bins' | 'racks'>>();
   const [catalog, setCatalog] = useState<Pick<LabelData, 'products' | 'packs'>>();
   const [error, setError] = useState<string>();
-  const [service, setService] = useState(true);
+  const [service, setService] = useState(false);
   const [racksChosen, setRacksChosen] = useState<Set<string>>(new Set());
   const [floor, setFloor] = useState(false);
   const [rackLabels, setRackLabels] = useState(false);
@@ -121,8 +121,8 @@ export default function LabelsPage() {
   }
 
   function chooseWholeWarehouse() {
-    // Відкритий склад — один код; інакше службові зони теж потрібні.
-    setService(warehouseBins(data?.bins ?? [], (b) => b.zone_type).some((b) => b.zone_type !== 'storage'));
+    // Щоденній роботі досить поличок і місць; службові зони й торці стелажів — окремими галочками.
+    setService(false);
     setFloor(true);
     setRacksChosen(new Set(binsByRack.map(([c]) => c)));
     setRackLabels(false);
@@ -162,7 +162,8 @@ export default function LabelsPage() {
                 <Button onClick={chooseWholeWarehouse}>Вибрати весь склад</Button>
               </div>
               <label>
-                <input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> Зони приймання, відвантаження і браку
+                <input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> Зони приймання, відвантаження і браку{' '}
+                <span className="muted">(за потреби: товар чекає біля воріт, збирають замовлення, відкладають брак)</span>
               </label>
               {floorCount ? (
                 <label>

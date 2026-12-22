@@ -473,9 +473,9 @@ try {
   });
 
   await step('сторінка етикеток: увесь склад у PDF', async () => {
-    // По одному коду на поличку, місце без стелажа й службову зону (без «В дорозі» і торців стелажів) — з плану й зі сторінки однаково.
+    // По одному коду на поличку й місце без стелажа — з плану й зі сторінки однаково; службові зони — окремою галочкою.
     const k1 = `warehouse_id = (select id from warehouses where code = 'K1')`;
-    const expected = Number(q(`select count(*) from bins b join zones z on z.id = b.zone_id where b.is_active and z.type <> 'transit' and b.${k1}`));
+    const expected = Number(q(`select count(*) from bins b join zones z on z.id = b.zone_id where b.is_active and z.type = 'storage' and b.${k1}`));
     const [whole] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Етикетки всього складу' }).click()]);
     expectEq((await PDFDocument.load(readFileSync(await whole.path()))).getPageCount(), Math.ceil(expected / 24), 'аркушів на весь склад');
 
@@ -490,6 +490,8 @@ try {
     await page.getByLabel(/Місця без стелажів/).uncheck();
     await page.getByRole('button', { name: 'Вибрати весь склад' }).click();
     expectEq(await count(), expected, 'етикеток на весь склад');
+    await page.getByLabel(/Зони приймання, відвантаження і браку/).check();
+    expectEq(await count(), expected + 3, 'разом зі службовими зонами');
     const text = await page.getByText(/етикеток, аркушів/).innerText();
     const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Завантажити PDF' }).click()]);
     const pdf = await PDFDocument.load(readFileSync(await dl.path()));

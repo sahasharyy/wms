@@ -301,16 +301,6 @@ export function orderedBins(data: LabelData) {
   return { service, storage };
 }
 
-/**
- * Коди, потрібні на стінах складу: полички, місця без стелажа й службові зони, без «В дорозі» (такого місця немає).
- * На відкритому складі (єдине місце зберігання) сканер просить лише код цього місця, тож і етикетка одна.
- */
-export function warehouseBins<T extends { is_active: boolean }>(bins: T[], zoneType: (bin: T) => string | undefined): T[] {
-  const active = bins.filter((b) => b.is_active);
-  const storage = active.filter((b) => zoneType(b) === 'storage');
-  return storage.length === 1 ? storage : active.filter((b) => zoneType(b) !== 'transit');
-}
-
 /** Підпис етикетки зберігання: «Стелаж A-01, поличка 2», а для підлоги — «Місце без стелажа» чи «Увесь склад». */
 function shelfNote(b: LabelData['bins'][number], wide: ReadonlySet<string | null>, warehouseCode: string): string {
   if (b.rack_code === null && b.code === warehouseCode) return 'Увесь склад: прийняття й відвантаження';

@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cm, contains, findFreeSpot, freeCode, nextRackCode, overlaps, rackFootprint, productMatchesQuery, zoneAt, DEFAULT_BIN_PATTERN, type Rect } from '@wms/core';
-import { labelItems, warehouseBins } from '@wms/labels';
+import { labelItems } from '@wms/labels';
 import { BinDetails } from '@/components/layout/BinDetails';
 import type { Selection } from '@/components/layout/PlanCanvas';
 import { FILL_LEGEND } from '@/components/layout/legend';
@@ -351,15 +351,18 @@ export default function PlanPage() {
 
   // ─── Етикетки ───
   /**
-   * Одне місце, полички стелажа або весь склад: по одному коду на поличку, на місце без стелажа й на службову зону.
-   * На відкритому складі — лише код самого складу. Без торців стелажів (сканер чекає код полички) і без «В дорозі» (такого місця на складі немає).
+   * Одне місце, полички стелажа або весь склад: по одному коду на поличку й на місце без стелажа.
+   * Зони приймання, відвантаження й браку та торці стелажів друкують за потреби на сторінці «Етикетки».
    */
   async function printLabels(target: { rack: Rack } | { place: FloorPlace } | 'warehouse') {
     const s = loadPrintSettings();
     const allBins = data?.bins ?? [];
+    const storageIds = new Set(storageZones.map((z) => z.id));
+    const storageBins = allBins.filter((b) => b.is_active && storageIds.has(b.zone_id));
+    if (target === 'warehouse' && storageBins.length === 0) return setError('На складі ще немає поличок і місць зберігання');
     const scope =
       target === 'warehouse'
-        ? { bins: warehouseBins(allBins, (b) => zones.find((z) => z.id === b.zone_id)?.type), title: `Склад ${warehouse!.code}`, file: 'увесь-склад' }
+        ? { bins: storageBins, title: `Склад ${warehouse!.code}`, file: 'увесь-склад' }
         : 'rack' in target
           ? { bins: allBins.filter((b) => b.rack_id === target.rack.id), title: `Стелаж ${target.rack.code}`, file: target.rack.code }
           : { bins: [target.place], title: `Місце ${target.place.code}`, file: target.place.code };
@@ -463,7 +466,7 @@ export default function PlanPage() {
           ))}
         </select>
         <input type="search" placeholder="Знайти артикул на плані" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Пошук артикула" />
-        <Button onClick={() => printLabels('warehouse')} disabled={!data || busy} title="PDF: по одному коду на кожну поличку, місце без стелажа та зону приймання, відвантаження і браку; для складу з одним місцем — лише його код">
+        <Button onClick={() => printLabels('warehouse')} disabled={!data || busy} title="PDF: по одному коду на кожну поличку й місце без стелажа. Зони приймання, відвантаження і браку — галочкою на сторінці «Етикетки»">
           Етикетки всього складу
         </Button>
         {canEdit ? (

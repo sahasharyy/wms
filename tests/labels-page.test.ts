@@ -61,16 +61,6 @@ describe('labelItems (PDF)', () => {
     expect(labelText(items[6]!).subtitle).toBe('Коробка 12 шт · Ікс');
   });
 
-  test('увесь склад: без «В дорозі» й вимкнених; на відкритому складі — лише його код', async () => {
-    const { warehouseBins } = await import('@wms/labels');
-    const bin = (code: string, type: string, is_active = true) => ({ code, type, is_active });
-    const service = [bin('RCV', 'receiving'), bin('SHP', 'shipping'), bin('TRN', 'transit')];
-    const codes = (...storage: ReturnType<typeof bin>[]) => warehouseBins([...service, ...storage], (b) => b.type).map((b) => b.code);
-    expect(codes(bin('S1', 'storage'), bin('OLD', 'storage', false))).toEqual(['S1']);
-    expect(codes(bin('A1', 'storage'), bin('A2', 'storage'))).toEqual(['RCV', 'SHP', 'A1', 'A2']);
-    expect(codes()).toEqual(['RCV', 'SHP']);
-  });
-
   test('підпис полички: стелаж і номер; місце — лише де поличку поділено; підлога — окремо', async () => {
     const { labelItems } = await import('../scripts/labels.ts');
     const { labelText } = await import('@wms/labels');
