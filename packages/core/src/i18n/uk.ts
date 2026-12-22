@@ -24,6 +24,7 @@ export const rejectErrors: Record<string, string> = {
   document_not_found: 'Документ не знайдено',
   document_warehouse_mismatch: 'Документ належить іншому складу',
   reversed_movement_not_found: 'Рух, який скасовують, не знайдено',
+  reversal_mismatch: 'Скасування не збігається з рухом, який скасовують',
   no_access: 'Немає прав на цей склад',
   cross_warehouse_requires_transfer: 'Переміщення між складами — лише за документом міжскладського переміщення',
   external_receipt_not_in_receiving: 'Прихід ззовні — лише в зону приймання',

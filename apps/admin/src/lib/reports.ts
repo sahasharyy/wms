@@ -19,6 +19,8 @@ export interface JournalRow {
   document_id: string | null;
   reason: string | null;
   user_id: string;
+  /** Хто надіслав операцію: інший, ніж автор, лише коли чергу відправили під іншим обліковим записом. */
+  pushed_by: string;
   device_id: string;
   created_at_device: string;
   received_at_server: string;
@@ -34,7 +36,7 @@ export async function loadJournal(warehouseId: string, from: string, to: string)
   for (let f = 0; f < JOURNAL_LIMIT; f += page) {
     const { data, error } = await supabase
       .from('movements')
-      .select('id, product_id, from_bin_id, to_bin_id, from_warehouse_id, to_warehouse_id, qty_base, document_id, reason, user_id, device_id, created_at_device, received_at_server')
+      .select('id, product_id, from_bin_id, to_bin_id, from_warehouse_id, to_warehouse_id, qty_base, document_id, reason, user_id, pushed_by, device_id, created_at_device, received_at_server')
       .or(`from_warehouse_id.eq.${warehouseId},to_warehouse_id.eq.${warehouseId}`)
       .gte('created_at_device', from)
       .lt('created_at_device', to)
@@ -46,6 +48,12 @@ export async function loadJournal(warehouseId: string, from: string, to: string)
     if (!data || data.length < page) return { rows, truncated: false };
   }
   return { rows, truncated: true };
+}
+
+/** «Хто» в журналі: автор, а якщо операцію надіслав хтось інший — і він теж. */
+export function whoText(r: Pick<JournalRow, 'user_id' | 'pushed_by'>, people: Map<string, string>): string {
+  const name = (id: string) => people.get(id) || id.slice(0, 8);
+  return r.pushed_by === r.user_id ? name(r.user_id) : `${name(r.user_id)} (надіслав обліковий запис: ${name(r.pushed_by)})`;
 }
 
 /** Номери документів за id (для журналу). */
@@ -109,7 +117,7 @@ export async function loadFlows(warehouseId: string): Promise<{ arrivals: FlowRo
     const { data, error } = await supabase
       .from('movements')
       .select(
-        'id, product_id, from_bin_id, to_bin_id, from_warehouse_id, to_warehouse_id, qty_base, document_id, reason, user_id, device_id, created_at_device, received_at_server, unit_labels(label, kind)',
+        'id, product_id, from_bin_id, to_bin_id, from_warehouse_id, to_warehouse_id, qty_base, document_id, reason, user_id, pushed_by, device_id, created_at_device, received_at_server, unit_labels(label, kind)',
       )
       .or(`from_warehouse_id.eq.${warehouseId},to_warehouse_id.eq.${warehouseId}`)
       .gte('created_at_device', since)

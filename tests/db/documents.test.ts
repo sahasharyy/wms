@@ -117,9 +117,11 @@ describe('documents', () => {
     const { db, k1, k2, manager } = await setup();
     const doc = await save(db, manager, { warehouse_id: k1.warehouseId, lines: [{ product_id: k1.products[0], qty_expected: 3 }] });
     const upd = (sql: string) => asUser(db, manager, (tx) => tx.query(sql, [doc.id]));
-    expect(await failure(upd(`update documents set type = 'shipment' where id = $1`))).toMatch(/WM031/);
+    expect(await failure(upd(`update documents set type = 'shipment' where id = $1`))).toMatch(/permission denied/);
+    // Тригер тримає правило і для ролей, які мають право на колонку.
+    expect(await failure(db.query(`update documents set type = 'shipment' where id = $1`, [doc.id]))).toMatch(/WM031/);
     expect(await failure(asUser(db, manager, (tx) => tx.query('update documents set warehouse_id = $2 where id = $1', [doc.id, k2.warehouseId])))).toMatch(
-      /WM031|row-level security/,
+      /permission denied/,
     );
     expect(await failure(upd(`update documents set number = '  ' where id = $1`))).toMatch(/WM034/);
 

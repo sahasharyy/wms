@@ -14,7 +14,7 @@ import {
   type OutboxEntry,
   type UUID,
 } from '@wms/core';
-import { SqliteOutboxStorage, SqliteReplica, getJson, getMeta, getOrCreateDeviceId, migrate, setJson, type SqlDriver } from '@wms/local-db';
+import { SqliteOutboxStorage, SqliteReplica, getJson, getMeta, getOrCreateDeviceId, migrate, setJson, setMeta, type SqlDriver } from '@wms/local-db';
 import { openExpoDriver } from '../lib/expo-driver';
 import { supabase } from '../lib/supabase';
 import { AuthRequiredError, supabaseTransport } from '../lib/transport';
@@ -81,6 +81,8 @@ export function useApp(): Ctx {
 
 const random = (n: number) => Crypto.getRandomBytes(n);
 const SYNC_INTERVAL_MS = 30_000;
+/** Чия копія складу лежить на телефоні: переживає вихід, на відміну від `user`. */
+const REPLICA_OWNER = 'replica_owner';
 
 interface Core {
   db: SqlDriver;
@@ -156,8 +158,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deviceName: 'mobile',
       warehouseId: warehouse.id,
       clock: () => new Date(),
+      onPushed: refreshQueue,
     });
-  }, [core, warehouse]);
+  }, [core, warehouse, refreshQueue]);
 
   const syncNow = useCallback(async () => {
     if (!client || !userRef.current) return;
@@ -220,11 +223,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         throw new Error('Неправильний email або пароль');
       }
       const prev = userRef.current;
-      const pending = await core.storage.pendingCount();
-      if (prev && prev.id !== data.user.id && pending > 0) {
+      // Автор — із самої черги: після виходу з невідправленим поточного користувача вже немає.
+      const foreign = (await core.outbox.pending()).filter((e) => e.record.user_id !== data.user.id).length;
+      if (foreign > 0) {
         await supabase.auth.signOut({ scope: 'local' });
         throw new Error(
-          `На телефоні ${pending} невідправлених операцій користувача ${prev.name || prev.email}. ` +
+          `На телефоні ${foreign} невідправлених операцій ${prev ? `користувача ${prev.name || prev.email}` : 'іншого користувача'}. ` +
             'Спершу увійдіть під ним і дочекайтеся синхронізації.',
         );
       }
@@ -237,11 +241,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         name: profile?.full_name ?? '',
         mustChangePassword: !!profile?.must_change_password,
       };
-      if (prev && prev.id !== next.id) {
+      // Склад і його копію вибирав попередній користувач: новий може не мати до нього доступу.
+      if ((prev?.id ?? (await getMeta(core.db, REPLICA_OWNER))) !== next.id) {
         await core.replica.reset();
+        setReplicaVersion((v) => v + 1);
         await setJson(core.db, 'warehouse', null);
         setWarehouse(null);
       }
+      await setMeta(core.db, REPLICA_OWNER, next.id);
       await setJson(core.db, 'user', next);
       userRef.current = next;
       setUser(next);
@@ -319,9 +326,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const record = useCallback(
     async (drafts: MovementDraft[]) => {
       if (!core) throw new Error('Локальна база ще не відкрита');
-      for (const d of drafts) await core.outbox.recordMovement(d);
-      await refreshQueue();
-      scheduleSync();
+      try {
+        for (const d of drafts) await core.outbox.recordMovement(d);
+      } finally {
+        // Навіть якщо записалася лише частина: інакше повтор провів би записане вдруге.
+        await refreshQueue();
+        scheduleSync();
+      }
     },
     [core, refreshQueue, scheduleSync],
   );

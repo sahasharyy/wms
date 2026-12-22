@@ -28,6 +28,9 @@ env:
   # Має збігатися з production branch проєктів wms-admin і wms-sklad у Cloudflare Pages.
   PRODUCTION_BRANCH: claude/relaxed-curie-p3j2z6
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     name: Збирання і викладання

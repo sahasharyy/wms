@@ -15,6 +15,7 @@ import { parseArgs } from 'node:util';
 import { PDFDocument } from 'pdf-lib';
 import { buildXlsx } from '../../apps/admin/src/lib/xlsx.ts';
 import { startStack, STACK_PASSWORD, type StackUser } from '../stack/stack.ts';
+import { siteHeaders } from './pages-headers.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const ADMIN = join(ROOT, 'apps', 'admin');
@@ -46,12 +47,13 @@ if (!args['skip-build'] || !existsSync(join(OUT, 'index.html'))) {
 
 // ───────────── сервери ─────────────
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.txt': 'text/plain', '.ico': 'image/x-icon', '.json': 'application/json' };
+const HEADERS = siteHeaders(join(OUT, '_headers'));
 const web = createServer((req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
   let file = join(OUT, path);
   if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
   if (!existsSync(file)) file = join(OUT, '404.html');
-  res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' });
+  res.writeHead(200, { ...HEADERS, 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' });
   createReadStream(file).pipe(res);
 });
 await new Promise<void>((r) => web.listen(WEB_PORT, '127.0.0.1', r));

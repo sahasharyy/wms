@@ -75,6 +75,9 @@ export interface OutboxOptions {
 
 export class OutboxError extends Error {}
 
+/** Та сама межа, що й у документах. Більше — майже напевно штрихкод, зчитаний у поле кількості. */
+export const MAX_QTY = 10_000_000;
+
 export class Outbox {
   private readonly clock: () => Date;
   private readonly random: RandomBytes;
@@ -89,6 +92,7 @@ export class Outbox {
 
   async recordMovement(draft: MovementDraft): Promise<MovementRecord> {
     if (!Number.isInteger(draft.qty_base) || draft.qty_base <= 0) throw new OutboxError('qty_invalid');
+    if (draft.qty_base > MAX_QTY) throw new OutboxError('кількість завелика');
     if (draft.from_bin_id === null && draft.to_bin_id === null) throw new OutboxError('no_bins');
     if (draft.from_bin_id === draft.to_bin_id) throw new OutboxError('same_bin');
     const now = this.clock();
@@ -117,6 +121,7 @@ export class Outbox {
     const seen = new Set<UUID>();
     for (const l of draft.lines) {
       if (!Number.isInteger(l.qty) || l.qty < 0) throw new OutboxError('qty_invalid');
+      if (l.qty > MAX_QTY) throw new OutboxError('кількість завелика');
       if (seen.has(l.product_id)) throw new OutboxError('duplicate_product');
       seen.add(l.product_id);
     }

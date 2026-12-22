@@ -17,6 +17,7 @@ import { parseArgs } from 'node:util';
 import { gateReport, type ServerDeviceRecord } from '../../packages/core/src/gate.ts';
 import { qrMatrix } from '../../packages/labels/src/index.ts';
 import { startFakeSupabase } from './fake-supabase.ts';
+import { siteHeaders } from './pages-headers.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const { values: args } = parseArgs({
@@ -76,18 +77,15 @@ const MIME: Record<string, string> = {
 /** Підміна файлів сайту: крок оновлення «викладає» нову версію, не перезбираючи застосунок. */
 const webOverride = new Map<string, string>();
 
+const HEADERS = siteHeaders(join(OUT, '_headers'));
 const web = createServer((req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
   let file = join(OUT, path);
   if (!existsSync(file) || statSync(file).isDirectory()) {
     file = existsSync(`${file}.html`) ? `${file}.html` : join(OUT, 'index.html');
   }
-  // expo-sqlite у вебі працює у Worker із SharedArrayBuffer: потрібна cross-origin isolation.
-  res.writeHead(200, {
-    'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
-    'Cross-Origin-Opener-Policy': 'same-origin',
-    'Cross-Origin-Embedder-Policy': 'require-corp',
-  });
+  // Серед них — cross-origin isolation: expo-sqlite у вебі працює у Worker із SharedArrayBuffer.
+  res.writeHead(200, { ...HEADERS, 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' });
   const override = webOverride.get(file);
   if (override !== undefined) res.end(override);
   else createReadStream(file).pipe(res);
@@ -595,9 +593,27 @@ try {
     webOverride.clear();
   });
 
-  await step('вихід', async () => {
+  await step('вихід; інший користувач не бачить складу попереднього', async () => {
+    const signIn = async (user: { email: string; password: string }) => {
+      await page.getByPlaceholder('Email').fill(user.email);
+      await page.getByPlaceholder('Пароль').fill(user.password);
+      await text('Увійти').click();
+    };
+    const signOut = async () => {
+      await text(/^Черга \(0\)/).click();
+      await text('Вийти').click();
+      await page.getByPlaceholder('Пароль').waitFor();
+    };
     await text('Вийти').click();
     await page.getByPlaceholder('Пароль').waitFor();
+    // Той самий користувач повертається до свого складу: копія на телефоні лишилася.
+    await signIn(kom1);
+    await text('Зараз: K1 · Склад Київ').waitFor();
+    await text('Назад до сканування').click();
+    await signOut();
+    await signIn(fake.users.kom2!);
+    await text('K2 · Другий склад (комірник)').waitFor();
+    if (await text(/K1|Назад до сканування/).count()) throw new Error('видно склад попереднього користувача');
   });
 
   await step('камера: QR комірки з відео розпізнається (zxing-wasm з нашого сайту), приймання в RCV; ліхтарик без підтримки — пояснення', async () => {

@@ -47,16 +47,17 @@ function send(res: ServerResponse, status: number, data?: unknown): void {
   res.end(data === undefined ? undefined : JSON.stringify(data));
 }
 
-/** Склад із seed.sql і комірник kom1@wms.test (пароль test-pass) на ньому. */
+/** Склад K1 із seed.sql з комірником kom1@wms.test і порожній K2 з kom2@wms.test (пароль обох — test-pass). */
 export async function startFakeSupabase(port = 54321): Promise<FakeSupabase> {
   const db = await createDb();
   await db.exec(readFileSync(join(ROOT, 'supabase', 'seed.sql'), 'utf8'));
+  await db.query(`insert into warehouses (code, name) values ('K2', 'Другий склад')`);
   const users: FakeSupabase['users'] = {};
-  for (const [login, name] of [['kom1', 'Комірник 1']] as const) {
+  for (const [login, name, warehouse] of [['kom1', 'Комірник 1', 'K1'], ['kom2', 'Комірник 2', 'K2']] as const) {
     const id = randomUUID();
     const email = `${login}@wms.test`;
     await db.query('insert into auth.users (id, email, raw_user_meta_data) values ($1, $2, $3)', [id, email, JSON.stringify({ full_name: name })]);
-    await db.query(`insert into user_warehouses (user_id, warehouse_id, role) select $1, id, 'storekeeper' from warehouses where code = 'K1'`, [id]);
+    await db.query(`insert into user_warehouses (user_id, warehouse_id, role) select $1, id, 'storekeeper' from warehouses where code = $2`, [id, warehouse]);
     users[login] = { id, email, password: 'test-pass' };
   }
   const byEmail = new Map(Object.values(users).map((u) => [u.email, u]));

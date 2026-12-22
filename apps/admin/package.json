@@ -6,7 +6,7 @@
   "scripts": {
     "fonts": "node scripts/copy-fonts.mjs",
     "dev": "npm run fonts && next dev --port 3100",
-    "build": "npm run fonts && next build",
+    "build": "npm run fonts && next build && node scripts/write-headers.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

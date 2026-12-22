@@ -7,7 +7,7 @@ import { WarehouseSelect, useWarehouseChoice } from '@/components/WarehouseSelec
 import { loadAllWarehouses } from '@/lib/documents';
 import { loadBinRefs, loadProfiles, type BinRef } from '@/lib/inventory';
 import { loadProducts } from '@/lib/products';
-import { HISTORY_DAYS, JOURNAL_LIMIT, loadFlows, type FlowRow } from '@/lib/reports';
+import { HISTORY_DAYS, JOURNAL_LIMIT, loadFlows, type FlowRow, whoText } from '@/lib/reports';
 import type { Product } from '@/lib/types';
 import { LiveStamp } from '@/components/LiveStamp';
 import { useLive, useOnLiveChange } from '@/lib/live';
@@ -130,7 +130,7 @@ function FlowTable(props: {
                 <td className="mono">{r.unit_labels ? `${r.unit_labels.label} (${r.unit_labels.kind === 'box' ? 'коробка' : 'штука'})` : ''}</td>
                 <td className="mono">{props.place(r)}</td>
                 <td>{props.origin(r)}</td>
-                <td>{people.get(r.user_id) || r.user_id.slice(0, 8)}</td>
+                <td>{whoText(r, people)}</td>
               </tr>
             );
           })}

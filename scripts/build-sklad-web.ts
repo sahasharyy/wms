@@ -36,6 +36,8 @@ export const SKLAD_HEADERS = `/*
   Cross-Origin-Resource-Policy: same-origin
   Permissions-Policy: camera=(self), microphone=()
   X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'
 /zxing_reader.wasm
   Cache-Control: public, max-age=2592000
 /sw.js

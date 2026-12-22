@@ -25,6 +25,9 @@ env:
   CLOUDFLARE_ACCOUNT_ID: b63195dd6c787913666d879f06e3370e
   PAGES_PROJECT: wms-sklad
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     name: Збирання і викладання

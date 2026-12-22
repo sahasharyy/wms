@@ -36,6 +36,11 @@ export interface SyncClientOptions {
   clock?: () => Date;
   pushBatchSize?: number;
   pullPageSize?: number;
+  /**
+   * Чергу відправлено, зміни складу ще не забрано. Тут екран має перечитати чергу: інакше, коли копія
+   * складу вже міститиме прийняті рухи, а його список ще вважатиме їх невідправленими, вони порахуються двічі.
+   */
+  onPushed?: () => Promise<void>;
 }
 
 /**
@@ -109,6 +114,8 @@ export class SyncClient {
       const ids = new Set(batch.map((e) => e.record.id));
       if (!res.results.some((r) => ids.has(r.id))) break;
     }
+
+    if (report.accepted + report.duplicates + report.rejected > 0) await this.o.onPushed?.();
 
     let cursor = await replica.cursor();
     for (;;) {

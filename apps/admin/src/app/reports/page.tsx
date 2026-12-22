@@ -7,7 +7,7 @@ import { WarehouseSelect, useWarehouseChoice } from '@/components/WarehouseSelec
 import { loadAllWarehouses } from '@/lib/documents';
 import { loadBinRefs, loadProfiles, type BinRef } from '@/lib/inventory';
 import { XLSX_TYPE, downloadBytes, loadProducts } from '@/lib/products';
-import { JOURNAL_LIMIT, loadDocumentNumbers, loadJournal, loadStock, type JournalRow } from '@/lib/reports';
+import { JOURNAL_LIMIT, loadDocumentNumbers, loadJournal, loadStock, type JournalRow, whoText } from '@/lib/reports';
 import type { Product } from '@/lib/types';
 import { buildXlsx, type XlsxCell } from '@/lib/xlsx';
 import { LiveStamp } from '@/components/LiveStamp';
@@ -118,7 +118,7 @@ export default function ReportsPage() {
           target(r),
           r.document_id ? (journal?.docs.get(r.document_id) ?? '') : '',
           r.reason ?? '',
-          people.get(r.user_id) || r.user_id.slice(0, 8),
+          whoText(r, people),
         ]);
       }
       widths = [18, 18, 16, 40, 10, 14, 14, 18, 24, 20];
@@ -259,7 +259,7 @@ export default function ReportsPage() {
                     {source(r)} → {target(r)}
                   </td>
                   <td>{r.document_id ? (journal?.docs.get(r.document_id) ?? '') : (r.reason ?? '')}</td>
-                  <td>{people.get(r.user_id) || r.user_id.slice(0, 8)}</td>
+                  <td>{whoText(r, people)}</td>
                 </tr>
               ))}
             </tbody>
