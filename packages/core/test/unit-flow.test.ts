@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import { MemoryReplica, UnitFlow, encodeQr, encodeUnitQr, parseQr, unitState, unitText, UNIT_RETURN_REASON, type Change, type MovementDraft, type MovementRecord } from '@wms/core';
+import { MemoryReplica, UnitFlow, encodeQr, encodeUnitQr, parseQr, unitState, unitText, type Change, type MovementDraft, type MovementRecord } from '@wms/core';
 
 const WH = 'wh-1';
 const L = { a1: 'A0100001', a2: 'A0100002', rcv: 'RCV00001', shp: 'SHP00001', other: 'K9000001', piece: 'P0000001', box: 'X0000001' };
@@ -62,59 +62,21 @@ describe('QR наклейки', () => {
 });
 
 describe('UnitFlow', () => {
-  test('прийняття штуки: наклейка → полиця, кількість 1, з кодом наклейки', async () => {
-    await flow.scan(unit('piece', 'p1'));
-    expect(last().text).toBe(unitText.scanShelf);
-    await flow.scan(bin('a2'));
-    expect(records).toMatchObject([{ product_id: 'piece', from_bin_id: null, to_bin_id: 'a2', qty_base: 1, unit_code: U.p1 }]);
-    expect(last()).toEqual({ ok: true, text: unitText.received('Лампа', 1, 'A-01-1-2') });
-    // Вдруге та сама наклейка — уже на складі (власна черга враховується офлайн).
-    await flow.scan(unit('piece', 'p1'));
-    expect(last()).toEqual({ ok: false, text: unitText.alreadyInStock('A-01-1-2') });
-  });
-
-  test('ручне введення: код комірки йде в картку лише коли вона чекає полицю', async () => {
+  test('ручне введення: код комірки йде в картку лише коли вона чекає комірку', async () => {
     expect(flow.manualCode('A-01-1-2')).toBeNull();
-    await flow.scan(unit('piece', 'p1'));
+    await flow.scan(unit('box', 'b2'));
     expect(flow.manualCode('a-01-1-2')).toBe(bin('a2'));
     expect(flow.manualCode('нема такого')).toBeNull();
     await flow.scan(flow.manualCode('A-01-1-2')!);
-    expect(records).toMatchObject([{ to_bin_id: 'a2', unit_code: U.p1 }]);
+    expect(records).toMatchObject([{ from_bin_id: 'a1', to_bin_id: 'a2', unit_code: U.b2 }]);
   });
 
-  test('повернення: лише вивантаженої; коробку перераховують; рух з причиною повернення', async () => {
-    flow.setMode('return');
-    await flow.scan(unit('box', 'b2'));
-    expect(last()).toEqual({ ok: false, text: unitText.inStockNoReturn('A-01-1-1') });
-    // Ще не прийнята (телефону невідома) — не повернення.
-    await flow.scan(unit('box', 'b1'));
-    expect(last()).toEqual({ ok: false, text: unitText.notShipped });
-    flow.setMode('ship');
-    await flow.scan(unit('box', 'b2'));
-    await flow.ship();
-    flow.setMode('return');
-    await flow.scan(unit('box', 'b2'));
-    expect(last().text).toBe(unitText.returnQty);
-    expect(flow.state.card?.qty).toBe(30);
-    flow.setQty(9);
-    await flow.scan(bin('a2'));
-    expect(records.at(-1)).toMatchObject({ from_bin_id: null, to_bin_id: 'a2', qty_base: 9, unit_code: U.b2, reason: UNIT_RETURN_REASON });
-    expect(last()).toEqual({ ok: true, text: unitText.returned('Цвяхи', 9, 'A-01-1-2') });
-    // Повернута — знову на складі.
-    await flow.scan(unit('box', 'b2'));
-    expect(last()).toEqual({ ok: false, text: unitText.inStockNoReturn('A-01-1-2') });
-  });
-
-  test('прийняття коробки: без кількості полицю не приймає; не в зону відвантаження', async () => {
-    await flow.scan(unit('box', 'b1'));
-    expect(last().text).toBe(unitText.enterQty);
-    await flow.scan(bin('a1'));
-    expect(last()).toEqual({ ok: false, text: unitText.qtyFirst });
-    flow.setQty(24);
-    await flow.scan(bin('shp'));
-    expect(last()).toEqual({ ok: false, text: unitText.wrongZone });
-    await flow.scan(bin('rcv'));
-    expect(records).toMatchObject([{ product_id: 'box', to_bin_id: 'rcv', qty_base: 24, unit_code: U.b1 }]);
+  test('втрачена на інвентаризації не переміщується; довідка показує стан', async () => {
+    await flow.scan(unit('box', 'b3'));
+    expect(last()).toEqual({ ok: false, text: unitText.notInStock });
+    flow.setMode('info');
+    await flow.scan(unit('box', 'b3'));
+    expect(flow.state.card).toMatchObject({ status: 'lost', bin: null });
   });
 
   test('переміщення: наклейка зі своєї комірки цілою кількістю; та сама комірка — помилка', async () => {
@@ -128,30 +90,6 @@ describe('UnitFlow', () => {
     // Ще не прийнята наклейка не переміщується.
     await flow.scan(unit('box', 'b1'));
     expect(last()).toEqual({ ok: false, text: unitText.notInStock });
-  });
-
-  test('вивантаження: картка, кнопка, далі наклейка вже вивантажена', async () => {
-    flow.setMode('ship');
-    await flow.scan(unit('box', 'b2'));
-    expect(flow.state.card).toMatchObject({ qty: 30, bin: { code: 'A-01-1-1' } });
-    await flow.ship();
-    expect(records).toMatchObject([{ from_bin_id: 'a1', to_bin_id: null, qty_base: 30, unit_code: U.b2, reason: 'unit_shipped' }]);
-    expect(last()).toEqual({ ok: true, text: unitText.shipped('Цвяхи', 30) });
-    await flow.scan(unit('box', 'b2'));
-    expect(last()).toEqual({ ok: false, text: unitText.alreadyShipped });
-  });
-
-  test('втрачена на інвентаризації: не переміщується й не вивантажується, знайдену приймають знову', async () => {
-    flow.setMode('move');
-    await flow.scan(unit('box', 'b3'));
-    expect(last()).toEqual({ ok: false, text: unitText.notInStock });
-    flow.setMode('ship');
-    await flow.scan(unit('box', 'b3'));
-    expect(last()).toEqual({ ok: false, text: unitText.notInStock });
-    flow.setMode('receive');
-    await flow.scan(unit('box', 'b3'));
-    expect(last()).toEqual({ ok: true, text: unitText.foundBox });
-    expect(flow.state.card).toMatchObject({ qty: null, isNew: true, bin: null });
   });
 
   test('невідомий товар і стан наклейки з черги', async () => {

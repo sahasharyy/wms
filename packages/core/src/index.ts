@@ -20,6 +20,7 @@ export * from './picking';
 export * from './inventory-flow';
 export * from './reports';
 export * from './unit-flow';
+export * from './shelf-flow';
 export * from './app-update';
 export * from './sku';
 export * from './password';

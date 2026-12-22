@@ -208,24 +208,22 @@ try {
 
   await step('вибір складу', async () => {
     await text('K1 · Склад Київ (комірник)').click();
-    await text('Приймання').waitFor();
+    await text('Приймаємо на поличку').waitFor();
     // Перша синхронізація: довідник складу в локальній копії.
     await waitFor('довідник', async () => (await text('Довідник ще не завантажено').count()) === 0, (v) => v);
   });
 
-  await step('товар до комірки відхиляється', async () => {
+  await step('прийняття: товар до полички відхиляється, зона відвантаження — не поличка', async () => {
+    await text('Скануйте поличку').waitFor();
     await manual('BLT-M8x40');
-    await text('Спершу відскануйте комірку').waitFor();
-  });
-
-  await step('комірка не з зони приймання відхиляється', async () => {
-    await manual('A-01-1-1');
-    await text('Для приймання відскануйте комірку зони «Приймання»').waitFor();
+    await text('Спершу скануйте поличку').waitFor();
+    await manual('SHP');
+    await text('Класти можна на поличку зберігання або в зону приймання').waitFor();
   });
 
   await step('приймання 2 коробок і 5 штук болтів у RCV', async () => {
     await manual('RCV');
-    await text('Комірка приймання RCV').waitFor();
+    await text('Поличка RCV').waitFor();
     await manual('BLT-M8x40');
     await text('Болт М8×40 DIN 933').waitFor();
     await page.getByLabel('Кількість').fill('205');
@@ -235,6 +233,15 @@ try {
     await text(/^Прийнято: Болт/).waitFor();
     const m = await waitFor('рух на сервері', movements, (v) => v.length === 1);
     if (JSON.stringify(m) !== JSON.stringify([{ product: 'BLT-M8x40', from: null, to: 'RCV', qty: 205 }])) throw new Error(JSON.stringify(m));
+    // Інша поличка — лише через кнопку в куті сканера.
+    await manual('A-01-1-1');
+    await text(/^Зараз вибрано поличку RCV/).waitFor();
+    const change = page.getByRole('button', { name: 'Змінити поличку' }).filter({ visible: true });
+    const box = (await change.boundingBox())!;
+    if (box.x + box.width / 2 < 206) throw new Error(`кнопка не праворуч: ${JSON.stringify(box)}`);
+    await change.click();
+    await text('Скануйте поличку').waitFor();
+    if (await change.count()) throw new Error('кнопка лишилась без вибраної полички');
   });
 
   await step('переміщення 120 шт з RCV в A-01-1-1', async () => {
@@ -358,17 +365,18 @@ try {
   await step('наклейки: прийняття коробки з перерахунком, повтор відхиляється, вивантаження, повернення', async () => {
     const before = (await movements()).length;
     await page.getByRole('tab', { name: 'Прийняття' }).click();
+    await manual('A-01-1-2');
+    await text('Поличка A-01-1-2: скануйте товар').waitFor();
     await manual(unitQr(0));
     await text('Коробка · ' + unitSeed[0]!.label).waitFor();
-    await text('Введіть кількість у коробці, потім скануйте полицю').waitFor();
-    // Полиця до кількості — відмова.
-    await manual('A-01-1-2');
-    await text('Спершу введіть кількість у коробці').waitFor();
+    await text('Введіть кількість у коробці').waitFor();
+    // Без кількості нічого далі не приймається.
+    await manual('BLT-M8x40');
+    await text('Спершу введіть кількість у коробці або скасуйте картку').waitFor();
     await page.getByLabel('Кількість у коробці').filter({ visible: true }).fill('24');
-    await page.getByLabel('Кількість у коробці').filter({ visible: true }).press('Enter');
-    await text('Тепер скануйте полицю').waitFor();
-    await manual('A-01-1-2');
-    await text('Прийнято: Фарба 10 л, 24 → A-01-1-2').waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'поличка-коробка.png') });
+    await text('Прийняти 24 шт').click();
+    await text('Прийнято: Фарба 10 л, 24 шт → A-01-1-2').waitFor();
     const m = await waitFor('рух наклейки на сервері', movements, (v) => v.length === before + 1);
     if (JSON.stringify(m.at(-1)) !== JSON.stringify({ product: 'PAINT-10', from: null, to: 'A-01-1-2', qty: 24 })) throw new Error(JSON.stringify(m.at(-1)));
     // Друге «перше сканування» тієї ж наклейки.
@@ -380,8 +388,11 @@ try {
     await text('Цієї наклейки немає на складі: спершу прийміть її').waitFor();
     await manual(unitQr(0));
     await text('Кількість: 24 шт').waitFor();
-    await text('Вивантажити 24 шт').click();
-    await text('Вивантажено: Фарба 10 л, 24').waitFor();
+    await text('Скануйте поличку, з якої берете (за обліком A-01-1-2)').waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'вивантаження-поличка.png') });
+    await manual('A-01-1-2');
+    await text('Вивантажено: Фарба 10 л, 24 шт ← A-01-1-2').waitFor();
+    await text('Скануйте товар для відвантаження').waitFor();
     const u = await waitFor(
       'наклейка вивантажена на сервері',
       async () => (await fake.db.query<{ status: string }>(`select status from unit_labels where label = '${unitSeed[0]!.label}'`)).rows[0]!.status,
@@ -395,7 +406,9 @@ try {
 
     // Повернення: не вивантажену не повернути; коробку перераховують (повернулось 20 із 24).
     await page.getByRole('tab', { name: 'Повернення' }).click();
-    await text('Відскануйте наклейку вивантаженого товару').waitFor();
+    await text('Повертаємо на поличку').waitFor();
+    await manual('A-01-1-2');
+    await text('Поличка A-01-1-2: скануйте товар').waitFor();
     await manual(unitQr(1));
     await text('Ця наклейка не вивантажувалась із цього складу — повертати нічого. Якщо її ще не приймали, оберіть «Прийняття»').waitFor();
     await manual(unitQr(0));
@@ -406,9 +419,8 @@ try {
     await returned.click();
     await waitFor('число виділено', () => returned.evaluate((el: HTMLInputElement) => el.selectionEnd! - el.selectionStart!), (n) => n === 2);
     await page.keyboard.type('20');
-    await page.getByLabel('Кількість у коробці').filter({ visible: true }).press('Enter');
-    await manual('A-01-1-2');
-    await text('Повернено: Фарба 10 л, 20 → A-01-1-2').waitFor();
+    await text('Повернути 20 шт').click();
+    await text('Повернено: Фарба 10 л, 20 шт → A-01-1-2').waitFor();
     const back = await waitFor(
       'повернення на сервері',
       async () => (await fake.db.query<{ status: string; qty: number }>(`select status, qty from unit_labels where label = '${unitSeed[0]!.label}'`)).rows[0]!,
@@ -420,13 +432,35 @@ try {
     // Повернуту коробку знову вивантажуємо, щоб далі інвентаризація бачила полицю як раніше.
     await page.getByRole('tab', { name: 'Вивантаження' }).click();
     await manual(unitQr(0));
-    await text('Вивантажити 20 шт').click();
-    await text('Вивантажено: Фарба 10 л, 20').waitFor();
+    await manual('A-01-1-2');
+    await text('Вивантажено: Фарба 10 л, 20 шт ← A-01-1-2').waitFor();
     await waitFor(
       'повторне вивантаження на сервері',
       async () => (await fake.db.query<{ status: string }>(`select status from unit_labels where label = '${unitSeed[0]!.label}'`)).rows[0]!.status,
       (s) => s === 'shipped',
     );
+  });
+
+  await step('товар без наклейки: одразу на поличку й вивантаження з неї — сервер приймає обидва кроки', async () => {
+    const before = (await movements()).length;
+    await page.getByRole('tab', { name: 'Прийняття' }).click();
+    await manual('A-01-2-1');
+    await manual('NUT-M8');
+    await page.getByLabel('Кількість').filter({ visible: true }).fill('9');
+    await page.getByLabel('Кількість').filter({ visible: true }).press('Enter');
+    await text('Прийняти 9 шт').click();
+    await text(/^Прийнято: .+ → A-01-2-1$/).waitFor();
+    await page.getByRole('tab', { name: 'Вивантаження' }).click();
+    await manual('NUT-M8');
+    await page.getByLabel('Кількість').filter({ visible: true }).fill('9');
+    await page.getByLabel('Кількість').filter({ visible: true }).press('Enter');
+    await manual('A-01-2-1');
+    await text(/^Вивантажено: .+ ← A-01-2-1$/).waitFor();
+    const all = await waitFor('чотири рухи', movements, (v) => v.length === before + 4);
+    const got = JSON.stringify(all.slice(before).map((m) => [m.from, m.to, m.qty]));
+    if (got !== JSON.stringify([[null, 'RCV', 9], ['RCV', 'A-01-2-1', 9], ['A-01-2-1', 'SHP', 9], ['SHP', null, 9]])) throw new Error(got);
+    const rejected = await fake.db.query<{ n: number }>('select count(*)::int as n from rejected_records where error not like $1', ['unit_%']);
+    if (rejected.rows[0]!.n) throw new Error('сервер відхилив рух');
   });
 
   await step('інвентаризація стелажа: сліпий перерахунок, порожня комірка, розбіжності на сервері', async () => {
@@ -532,7 +566,7 @@ try {
       });
       if (range !== '206 2') throw new Error(`звук частинами (Safari): ${range}`);
       await manual('RCV');
-      await text('Комірка приймання RCV').waitFor();
+      await text('Поличка RCV').waitFor();
       await manual('BLT-M8x40');
       await page.getByLabel('Кількість').fill('7');
       await page.getByLabel('Кількість').press('Enter');
@@ -637,11 +671,11 @@ try {
       await cam.getByPlaceholder('Пароль').fill(kom1.password);
       await camText('Увійти').click();
       await camText('K1 · Склад Київ (комірник)').click();
-      await camText('Приймання').waitFor();
+      await camText('Приймаємо на поличку').waitFor();
       const allow = camText('Дозволити камеру');
       if (await allow.isVisible().catch(() => false)) await allow.click();
       try {
-        await camText('Комірка приймання RCV').waitFor({ timeout: 30_000 });
+        await camText('Поличка RCV').waitFor({ timeout: 30_000 });
       } catch (e) {
         if (SHOTS) await cam.screenshot({ path: join(SHOTS, 'камера-помилка.png') });
         throw new Error(`${e instanceof Error ? e.message.split('\n')[0] : e}; wasm: ${JSON.stringify(wasmRequests)}; консоль: ${camConsole.slice(-8).join(' | ')}`);

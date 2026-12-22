@@ -140,113 +140,27 @@ beforeEach(() => {
 
 const last = () => h.signals.at(-1)!;
 
-describe('receive', () => {
-  test('product before bin is refused', async () => {
-    await h.flow.scan(qr.product('bolt'));
-    expect(last()).toEqual({ ok: false, text: uk.scanErrors.scan_bin_first });
-    expect(h.flow.state.card).toBeNull();
-  });
-
-  test('only a receiving-zone bin is accepted, the previous active bin stays', async () => {
-    await h.flow.scan(qr.bin('rcv'));
+describe('quantity and failed writes', () => {
+  beforeEach(async () => {
     await h.flow.scan(qr.bin('a1'));
-    expect(last()).toEqual({ ok: false, text: flowText.notReceiving });
-    expect(h.flow.state.bin?.code).toBe('RCV');
     await h.flow.scan(qr.product('bolt'));
-    expect(h.flow.state.card).toMatchObject({ product: { id: 'bolt' }, qty: 1 });
   });
 
-  test('repeat scans add up, a pack adds its factor, accept records into the receiving bin', async () => {
-    await h.flow.scan(qr.bin('rcv'));
-    await h.flow.scan(qr.product('bolt'));
-    await h.flow.scan(qr.product('bolt'));
-    await h.flow.scan(qr.pack('boltBox'));
-    expect(h.flow.state.card?.qty).toBe(102);
-    await h.flow.acceptReceive();
-    expect(h.recorded).toEqual([[{ product_id: 'bolt', from_bin_id: null, to_bin_id: 'rcv', qty_base: 102 }]]);
-    expect(h.flow.state).toMatchObject({ card: null, bin: { id: 'rcv' }, busy: false });
-    expect(last().ok).toBe(true);
+  test('quantity editor clamps to a positive integer', () => {
+    for (const [typed, qty] of [[0, 1], [12.7, 12], [Number.NaN, 12]] as const) {
+      h.flow.setQty(typed);
+      expect(h.flow.state.card?.qty).toBe(qty);
+    }
   });
 
-  test('another product commits the open card first', async () => {
-    await h.flow.scan(qr.bin('rcv'));
-    await h.flow.scan(qr.product('bolt'));
-    await h.flow.scan(qr.product('nut'));
-    expect(h.recorded).toEqual([[{ product_id: 'bolt', from_bin_id: null, to_bin_id: 'rcv', qty_base: 1 }]]);
-    expect(h.flow.state.card).toMatchObject({ product: { id: 'nut' }, qty: 1 });
-  });
-
-  test('another receiving bin commits the open card into the previous bin', async () => {
-    await h.flow.scan(qr.bin('rcv'));
-    await h.flow.scan(qr.product('bolt'));
-    await h.flow.scan(qr.bin('rcv2'));
-    expect(h.recorded).toEqual([[{ product_id: 'bolt', from_bin_id: null, to_bin_id: 'rcv', qty_base: 1 }]]);
-    expect(h.flow.state).toMatchObject({ bin: { id: 'rcv2' }, card: null });
-  });
-
-  test('failed write keeps the card and the bin', async () => {
-    await h.flow.scan(qr.bin('rcv'));
-    await h.flow.scan(qr.product('bolt'));
+  test('failed write keeps the card and the source', async () => {
     h.failNextRecord = true;
-    await h.flow.scan(qr.bin('rcv2'));
+    await h.flow.scan(qr.bin('a2'));
     expect(last()).toEqual({ ok: false, text: flowText.recordFailed('disk full') });
-    expect(h.flow.state).toMatchObject({ bin: { id: 'rcv' }, card: { product: { id: 'bolt' }, qty: 1 } });
+    expect(h.flow.state).toMatchObject({ bin: { id: 'a1' }, card: { product: { id: 'bolt' }, qty: 1 } });
     // Активна комірка сесії теж не змінилась: наступний товар іде в ту саму картку.
     await h.flow.scan(qr.product('bolt'));
     expect(h.flow.state.card?.qty).toBe(2);
-  });
-
-  test('quantity editor clamps to a positive integer', async () => {
-    await h.flow.scan(qr.bin('rcv'));
-    await h.flow.scan(qr.product('bolt'));
-    h.flow.setQty(0);
-    expect(h.flow.state.card?.qty).toBe(1);
-    h.flow.setQty(12.7);
-    expect(h.flow.state.card?.qty).toBe(12);
-    h.flow.setQty(Number.NaN);
-    expect(h.flow.state.card?.qty).toBe(12);
-  });
-});
-
-describe('receive by document', () => {
-  const doc = () => ({ id: 'doc1', number: 'ПР-K1-26-00001' }) as never;
-
-  test('movements carry the document id; without a document they carry none', async () => {
-    await h.flow.setDocument(doc());
-    await h.flow.scan(qr.bin('rcv'));
-    await h.flow.scan(qr.product('bolt'));
-    await h.flow.acceptReceive();
-    expect(h.recorded[0]).toEqual([{ product_id: 'bolt', from_bin_id: null, to_bin_id: 'rcv', qty_base: 1, document_id: 'doc1' }]);
-    await h.flow.setDocument(null);
-    await h.flow.scan(qr.product('bolt'));
-    await h.flow.acceptReceive();
-    expect(h.recorded[1]![0]).not.toHaveProperty('document_id');
-  });
-
-  test('a product outside the document asks first; refusal leaves no card', async () => {
-    await h.flow.setDocument(doc());
-    await h.flow.scan(qr.bin('rcv'));
-    h.answers.push(false);
-    await h.flow.scan(qr.product('nut'));
-    expect(h.confirms).toEqual([flowText.unplannedTitle]);
-    expect(h.flow.state.card).toBeNull();
-    expect(last()).toEqual({ ok: false, text: flowText.unplannedSkipped });
-    h.answers.push(true);
-    await h.flow.scan(qr.product('nut'));
-    expect(h.flow.state.card).toMatchObject({ product: { id: 'nut' } });
-    // Повторний скан того самого товару вже не питає.
-    await h.flow.scan(qr.product('nut'));
-    expect(h.confirms).toHaveLength(2);
-    expect(h.flow.state.card?.qty).toBe(2);
-  });
-
-  test('switching the document first records the open card into the previous one', async () => {
-    await h.flow.setDocument(doc());
-    await h.flow.scan(qr.bin('rcv'));
-    await h.flow.scan(qr.product('bolt'));
-    await h.flow.setDocument(null);
-    expect(h.recorded).toEqual([[{ product_id: 'bolt', from_bin_id: null, to_bin_id: 'rcv', qty_base: 1, document_id: 'doc1' }]]);
-    expect(h.flow.state).toMatchObject({ document: null, card: null, bin: { id: 'rcv' } });
   });
 });
 
@@ -467,21 +381,6 @@ describe('inter-warehouse transfer', () => {
     expect(h.flow.transferRemaining()).toEqual([]);
   });
 
-  test('receiving takes from the own transit bin; more than in transit asks first', async () => {
-    h.balances.set(balanceKey('nut', 'trn'), 5);
-    await h.flow.setDocument(replica().document('tr2')!);
-    await h.flow.scan(qr.bin('rcv'));
-    await h.flow.scan(qr.product('nut'));
-    h.flow.setQty(4);
-    await h.flow.acceptReceive();
-    expect(h.recorded).toEqual([[{ product_id: 'nut', from_bin_id: 'trn', to_bin_id: 'rcv', qty_base: 4, document_id: 'tr2' }]]);
-    await h.flow.scan(qr.product('nut'));
-    h.flow.setQty(2);
-    h.answers.push(false);
-    await h.flow.acceptReceive();
-    expect(h.confirms).toEqual([flowText.overTransitTitle]);
-    expect(h.recorded).toHaveLength(1);
-  });
 });
 
 describe('putaway hints', () => {
@@ -510,11 +409,12 @@ describe('mode switching', () => {
     await h.flow.scan(qr.bin('rcv'));
     await h.flow.scan(qr.product('bolt'));
     h.answers.push(false);
-    await h.flow.setMode('move');
-    expect(h.flow.state).toMatchObject({ mode: 'receive', card: { qty: 1 } });
+    await h.flow.setMode('pick');
+    expect(h.flow.state).toMatchObject({ mode: 'move', card: { qty: 1 } });
     h.answers.push(true);
+    await h.flow.setMode('pick');
+    expect(h.flow.state).toMatchObject({ mode: 'pick', card: null, bin: null });
     await h.flow.setMode('move');
-    expect(h.flow.state).toMatchObject({ mode: 'move', card: null, bin: null });
     // Сесія скинута: товар без комірки знову відхиляється.
     await h.flow.scan(qr.product('bolt'));
     expect(last().text).toBe(uk.scanErrors.scan_bin_first);

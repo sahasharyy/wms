@@ -178,7 +178,7 @@ export default function PlanPage() {
     if (!spot) return setError(`У зоні ${target.code} немає вільного місця 2 × 1 м`);
     run(async () => {
       const [created] = await saveRacks([
-        { warehouse_id: warehouse!.id, zone_id: target.id, code, ...spot, rotation: 0, ...size, levels_count: 4, bins_per_level: 3, bin_code_pattern: DEFAULT_BIN_PATTERN },
+        { warehouse_id: warehouse!.id, zone_id: target.id, code, ...spot, rotation: 0, ...size, levels_count: 4, bins_per_level: 1, bin_code_pattern: DEFAULT_BIN_PATTERN },
       ]);
       setSelection({ kind: 'rack', id: created!.id });
     }, `Стелаж ${code} додано: перетягніть його на місце й задайте розміри`);
@@ -218,7 +218,7 @@ export default function PlanPage() {
       depth: base?.depth ?? 1,
       rotation: base?.rotation ?? 0,
       levels: base?.levels_count ?? 4,
-      perLevel: base?.bins_per_level ?? 3,
+      perLevel: base?.bins_per_level ?? 1,
       pattern: base?.bin_code_pattern ?? DEFAULT_BIN_PATTERN,
     });
   }
@@ -345,16 +345,19 @@ export default function PlanPage() {
   }
 
   // ─── Етикетки ───
-  /** Стелаж з усіма комірками, одне місце без стелажа або весь склад: службові комірки, місця, стелажі. */
+  /**
+   * Одне місце, полички стелажа або весь склад: по одному коду на поличку, на місце без стелажа й на службову зону.
+   * Без торців стелажів (сканер чекає код полички) і без «В дорозі» (такого місця на складі немає).
+   */
   async function printLabels(target: { rack: Rack } | { place: FloorPlace } | 'warehouse') {
     const s = loadPrintSettings();
     const allBins = data?.bins ?? [];
     const scope =
       target === 'warehouse'
-        ? { bins: allBins, racks, title: `Склад ${warehouse!.code}`, file: 'увесь-склад' }
+        ? { bins: allBins.filter((b) => zones.find((z) => z.id === b.zone_id)?.type !== 'transit'), title: `Склад ${warehouse!.code}`, file: 'увесь-склад' }
         : 'rack' in target
-          ? { bins: allBins.filter((b) => b.rack_id === target.rack.id), racks: [target.rack], title: `Стелаж ${target.rack.code}`, file: target.rack.code }
-          : { bins: [target.place], racks: [], title: `Місце ${target.place.code}`, file: target.place.code };
+          ? { bins: allBins.filter((b) => b.rack_id === target.rack.id), title: `Стелаж ${target.rack.code}`, file: target.rack.code }
+          : { bins: [target.place], title: `Місце ${target.place.code}`, file: target.place.code };
     const zoneById = new Map(zones.map((z) => [z.id, z]));
     const rackCodes = new Map(racks.map((r) => [r.id, r.code]));
     const items = labelItems({
@@ -366,8 +369,10 @@ export default function PlanPage() {
         zone_code: zoneById.get(b.zone_id)?.code ?? '',
         zone_type: zoneById.get(b.zone_id)?.type ?? 'storage',
         rack_code: (b.rack_id && rackCodes.get(b.rack_id)) || null,
+        level: b.level,
+        position: b.position,
       })),
-      racks: scope.racks.map((r) => ({ code: r.code, label: r.label })),
+      racks: [],
       products: [],
       packs: [],
     });
@@ -453,7 +458,7 @@ export default function PlanPage() {
           ))}
         </select>
         <input type="search" placeholder="Знайти артикул на плані" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Пошук артикула" />
-        <Button onClick={() => printLabels('warehouse')} disabled={!data || busy} title="PDF з етикетками всіх комірок, місць без стелажів і стелажів">
+        <Button onClick={() => printLabels('warehouse')} disabled={!data || busy} title="PDF: по одному коду на кожну поличку, місце без стелажа та зону приймання, відвантаження і браку">
           Етикетки всього складу
         </Button>
         {canEdit ? (

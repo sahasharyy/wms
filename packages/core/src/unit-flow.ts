@@ -3,16 +3,12 @@ import type { MovementDraft } from './outbox';
 import type { BinRow, MovementRecord, ProductRow, StorageType, UnitLabelRow, UnitStatus, UUID, ZoneType } from './types';
 
 /**
- * Робота з унікальними наклейками (штука чи коробка) на телефоні:
- * - прийняття: скан наклейки → (для коробки — кількість) → скан полиці; товар з'являється на складі лише так;
+ * Унікальні наклейки (штука чи коробка) поза потоком через полички (див. ShelfFlow):
  * - переміщення: скан наклейки → скан нової комірки, наклейка переїжджає цілою;
- * - вивантаження: скан наклейки → «Вивантажити», товар зникає із залишків;
- * - повернення: скан вивантаженої наклейки → (для коробки — перерахована кількість) → скан полиці;
  * - довідка: що це за наклейка, де лежить, скільки.
- * Сервер перевіряє все ще раз (міграція 20261212000013): повторне перше сканування відхиляється.
  */
 
-export type UnitMode = 'receive' | 'move' | 'ship' | 'return' | 'info';
+export type UnitMode = 'move' | 'info';
 
 /** Причина руху, яким вивантажена наклейка повертається на склад (сервер вимагає її явно). */
 export const UNIT_RETURN_REASON = 'unit_returned';
@@ -45,11 +41,9 @@ export interface UnitCard {
   product: ProductRow;
   label: string;
   kind: StorageType;
-  /** Для нової коробки — null, доки не введено кількість. */
   qty: number | null;
-  /** Де лежить зараз (переміщення, вивантаження, довідка). Для нової наклейки — null. */
+  /** Де лежить зараз; ще не прийнята чи вивантажена — null. */
   bin: BinRow | null;
-  isNew: boolean;
   status: UnitStatus | null;
 }
 
@@ -66,28 +60,20 @@ export const unitText = {
   alreadyShipped: 'Цю наклейку вже вивантажено',
   notInStock: 'Цієї наклейки немає на складі: спершу прийміть її',
   otherWarehouse: 'Ця наклейка на іншому складі',
-  enterQty: 'Введіть кількість у коробці, потім скануйте полицю',
-  scanShelf: 'Тепер скануйте полицю',
   scanTarget: 'Тепер скануйте комірку, куди перекладаєте',
-  qtyFirst: 'Спершу введіть кількість у коробці',
-  wrongZone: 'Приймати можна в зону приймання або на полицю зберігання',
   sameBin: 'Наклейка вже в цій комірці',
   binUnknown: 'Комірку не знайдено або вона не з цього складу',
-  received: (name: string, qty: number, bin: string) => `Прийнято: ${name}, ${qty} → ${bin}`,
   moved: (name: string, bin: string) => `Переміщено: ${name} → ${bin}`,
-  shipped: (name: string, qty: number) => `Вивантажено: ${name}, ${qty}`,
   scanUnit: 'Скануйте наклейку товару',
-  foundBox: 'Цю коробку не знайшли на інвентаризації. Перерахуйте вміст, потім скануйте полицю',
-  foundPiece: 'Цю штуку не знайшли на інвентаризації. Скануйте полицю, щоб повернути її на облік',
+  foundBox: 'Цю коробку не знайшли на інвентаризації. Перерахуйте й введіть кількість',
   notShipped: 'Ця наклейка не вивантажувалась із цього складу — повертати нічого. Якщо її ще не приймали, оберіть «Прийняття»',
   inStockNoReturn: (bin: string) => `Ця наклейка на складі, комірка ${bin} — повертати нічого`,
-  returnQty: 'Перерахуйте, скільки повернулось у коробці, потім скануйте полицю',
-  returned: (name: string, qty: number, bin: string) => `Повернено: ${name}, ${qty} → ${bin}`,
+  returnQty: 'Перерахуйте, скільки повернулось у коробці',
   failed: (reason: string) => `Не вдалося записати: ${reason}`,
 };
 
 /** Поточний стан наклейки: знімок із репліки, поверх — власні незасинхронізовані рухи з цією наклейкою. */
-export function unitState(snapshot: UnitLabelRow | undefined, unsynced: readonly MovementRecord[], label: string): UnitState | null {
+export function unitState(snapshot: UnitLabelRow | undefined, unsynced: readonly Pick<MovementRecord, 'unit_code' | 'from_bin_id' | 'to_bin_id' | 'qty_base'>[], label: string): UnitState | null {
   let s: UnitState | null = snapshot
     ? { status: snapshot.status, qty: snapshot.qty, bin_id: snapshot.bin_id, warehouse_id: snapshot.warehouse_id }
     : null;
@@ -101,7 +87,7 @@ export function unitState(snapshot: UnitLabelRow | undefined, unsynced: readonly
 }
 
 export class UnitFlow {
-  private _state: UnitFlowState = { mode: 'receive', card: null, busy: false };
+  private _state: UnitFlowState = { mode: 'move', card: null, busy: false };
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -128,26 +114,16 @@ export class UnitFlow {
     if (!this._state.busy) this.set({ card: null });
   }
 
-  setQty(qty: number): void {
-    const card = this._state.card;
-    if (!card || !card.isNew || card.kind !== 'box' || !Number.isFinite(qty)) return;
-    const n = Math.floor(qty);
-    this.set({ card: { ...card, qty: n > 0 ? n : null } });
-  }
-
   /** Чи цей скан для наклейок: сама наклейка або комірка, яку чекає відкрита картка. */
   accepts(raw: string): boolean {
     const p = parseQr(raw);
-    if (p.kind === 'unit') return true;
-    const { card, mode } = this._state;
-    return p.kind === 'bin' && !!card && (mode === 'receive' || mode === 'move' || mode === 'return');
+    return p.kind === 'unit' || (p.kind === 'bin' && !!this._state.card && this._state.mode === 'move');
   }
 
   /** Ручне введення: QR наклейки або, поки картка чекає комірку, код комірки. Повертає QR для {@link scan} або null. */
   manualCode(text: string): string | null {
     if (this.accepts(text)) return text;
-    const { card, mode } = this._state;
-    if (!card || (mode !== 'receive' && mode !== 'move' && mode !== 'return')) return null;
+    if (!this._state.card || this._state.mode !== 'move') return null;
     const bin = this.lookup.findByText(text, this.warehouseId).bin;
     return bin ? encodeQr('bin', bin.label) : null;
   }
@@ -158,16 +134,6 @@ export class UnitFlow {
     if (p.kind === 'unit') return this.scanUnit(p.product, p.label);
     if (p.kind === 'bin') return this.scanBin(p.label);
     this.ports.signal(false, unitText.scanUnit);
-  }
-
-  /** Вивантаження відкритої картки. */
-  async ship(): Promise<void> {
-    const card = this._state.card;
-    if (this._state.busy || this._state.mode !== 'ship' || !card?.bin || !card.qty) return;
-    await this.commit(
-      { product_id: card.product.id, from_bin_id: card.bin.id, to_bin_id: null, qty_base: card.qty, unit_code: card.label, reason: 'unit_shipped' },
-      unitText.shipped(card.product.name, card.qty),
-    );
   }
 
   private current(label: string): UnitState | null {
@@ -184,58 +150,28 @@ export class UnitFlow {
     const base = { product, label, kind, bin, status: st?.status ?? null };
 
     if (mode === 'info') {
-      this.set({ card: { ...base, qty: st?.qty ?? null, isNew: false } });
+      this.set({ card: { ...base, qty: st?.qty ?? null } });
       return this.ports.signal(true, `${unitText.kind(kind)}: ${product.name}`);
     }
-    if (mode === 'receive') {
-      if (st?.status === 'in_stock') return this.ports.signal(false, unitText.alreadyInStock(bin?.code ?? '?'));
-      if (st?.status === 'shipped') return this.ports.signal(false, unitText.alreadyShipped);
-      const qty = kind === 'piece' ? 1 : null;
-      this.set({ card: { ...base, bin: null, qty, isNew: true } });
-      // Втрачена на інвентаризації й знайдена — приймається знову, з перерахованою кількістю.
-      if (st?.status === 'lost') return this.ports.signal(true, kind === 'box' ? unitText.foundBox : unitText.foundPiece);
-      return this.ports.signal(true, qty === null ? unitText.enterQty : unitText.scanShelf);
-    }
-    if (mode === 'return') {
-      if (st?.status === 'in_stock') return this.ports.signal(false, unitText.inStockNoReturn(bin?.code ?? '?'));
-      // Телефон знає вивантажені з цього складу; невідома — ще не прийнята (надруковані на телефон не йдуть).
-      if (st?.status !== 'shipped') return this.ports.signal(false, unitText.notShipped);
-      const qty = kind === 'piece' ? 1 : st.qty;
-      this.set({ card: { ...base, bin: null, qty, isNew: true } });
-      return this.ports.signal(true, kind === 'box' ? unitText.returnQty : unitText.scanShelf);
-    }
-    // Переміщення і вивантаження — лише того, що лежить на цьому складі.
+    // Переміщення — лише того, що лежить на цьому складі.
     if (!st || st.status === 'printed' || st.status === 'lost') return this.ports.signal(false, unitText.notInStock);
     if (st.status === 'shipped') return this.ports.signal(false, unitText.alreadyShipped);
     if (!bin || bin.warehouse_id !== this.warehouseId) return this.ports.signal(false, unitText.otherWarehouse);
-    this.set({ card: { ...base, qty: st.qty, isNew: false } });
-    this.ports.signal(true, mode === 'move' ? unitText.scanTarget : `${unitText.kind(kind)} ${product.name}, ${st.qty ?? '?'} — комірка ${bin.code}`);
+    this.set({ card: { ...base, qty: st.qty } });
+    this.ports.signal(true, unitText.scanTarget);
   }
 
   private async scanBin(label: string): Promise<void> {
     const { card, mode } = this._state;
-    if (!card) return this.ports.signal(false, unitText.scanUnit);
+    if (!card || mode !== 'move') return this.ports.signal(false, unitText.scanUnit);
     const bin = this.lookup.binByLabel(label);
     if (!bin || bin.warehouse_id !== this.warehouseId || !bin.is_active) return this.ports.signal(false, unitText.binUnknown);
-    if (mode === 'receive' || mode === 'return') {
-      if (!card.qty) return this.ports.signal(false, unitText.qtyFirst);
-      const zone = this.lookup.zoneTypeOfBin(bin.id);
-      if (zone !== 'receiving' && zone !== 'storage') return this.ports.signal(false, unitText.wrongZone);
-      const draft: MovementDraft = { product_id: card.product.id, from_bin_id: null, to_bin_id: bin.id, qty_base: card.qty, unit_code: card.label };
-      if (mode === 'return') {
-        return this.commit({ ...draft, reason: UNIT_RETURN_REASON }, unitText.returned(card.product.name, card.qty, bin.code));
-      }
-      return this.commit(draft, unitText.received(card.product.name, card.qty, bin.code));
-    }
-    if (mode === 'move') {
-      if (!card.bin || !card.qty) return this.ports.signal(false, unitText.notInStock);
-      if (card.bin.id === bin.id) return this.ports.signal(false, unitText.sameBin);
-      return this.commit(
-        { product_id: card.product.id, from_bin_id: card.bin.id, to_bin_id: bin.id, qty_base: card.qty, unit_code: card.label },
-        unitText.moved(card.product.name, bin.code),
-      );
-    }
-    this.ports.signal(false, unitText.scanUnit);
+    if (!card.bin || !card.qty) return this.ports.signal(false, unitText.notInStock);
+    if (card.bin.id === bin.id) return this.ports.signal(false, unitText.sameBin);
+    return this.commit(
+      { product_id: card.product.id, from_bin_id: card.bin.id, to_bin_id: bin.id, qty_base: card.qty, unit_code: card.label },
+      unitText.moved(card.product.name, bin.code),
+    );
   }
 
   private async commit(draft: MovementDraft, okText: string): Promise<void> {

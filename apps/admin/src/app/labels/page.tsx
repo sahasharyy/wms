@@ -14,14 +14,14 @@ type BinRow = LabelData['bins'][number];
 async function loadWarehouseLabels(warehouseId: string): Promise<Pick<LabelData, 'bins' | 'racks'>> {
   const [bins, racks] = await Promise.all([
     fetchAll<any>((from, to) =>
-      supabase.from('bins').select('code, label, is_active, zones(code, type), racks(code)').eq('warehouse_id', warehouseId).order('code').range(from, to),
+      supabase.from('bins').select('code, label, is_active, level, position, zones(code, type), racks(code)').eq('warehouse_id', warehouseId).order('code').range(from, to),
     ),
     fetchAll<{ code: string; label: string }>((from, to) =>
       supabase.from('racks').select('code, label').eq('warehouse_id', warehouseId).is('deleted_at', null).order('code').range(from, to),
     ),
   ]);
   return {
-    bins: bins.map((b): BinRow => ({ code: b.code, label: b.label, is_active: b.is_active, zone_code: b.zones.code, zone_type: b.zones.type, rack_code: b.racks?.code ?? null })),
+    bins: bins.map((b): BinRow => ({ code: b.code, label: b.label, is_active: b.is_active, zone_code: b.zones.code, zone_type: b.zones.type, rack_code: b.racks?.code ?? null, level: b.level, position: b.position })),
     racks,
   };
 }
@@ -91,7 +91,7 @@ export default function LabelsPage() {
     if (!data || !warehouse) return [];
     const bins = smallSheet
       ? []
-      : data.bins.filter((b) => (isFloorPlace(b) ? floor : b.rack_code !== null ? racksChosen.has(b.rack_code) : b.zone_type !== 'storage' && service));
+      : data.bins.filter((b) => (isFloorPlace(b) ? floor : b.rack_code !== null ? racksChosen.has(b.rack_code) : b.zone_type !== 'storage' && b.zone_type !== 'transit' && service));
     return labelItems({
       warehouse,
       bins,
@@ -124,7 +124,7 @@ export default function LabelsPage() {
     setService(true);
     setFloor(true);
     setRacksChosen(new Set(binsByRack.map(([c]) => c)));
-    setRackLabels(true);
+    setRackLabels(false);
   }
 
   const toggleRack = (code: string) =>
@@ -161,7 +161,7 @@ export default function LabelsPage() {
                 <Button onClick={chooseWholeWarehouse}>Вибрати весь склад</Button>
               </div>
               <label>
-                <input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> Службові комірки (приймання, відвантаження, брак, в дорозі)
+                <input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> Зони приймання, відвантаження і браку
               </label>
               {floorCount ? (
                 <label>
@@ -170,7 +170,7 @@ export default function LabelsPage() {
               ) : null}
               <div className="stack" style={{ gap: '0.25rem' }}>
                 <div className="row" style={{ alignItems: 'center' }}>
-                  <span>Комірки стелажів:</span>
+                  <span>Полички стелажів:</span>
                   <Button variant="ghost" onClick={() => setRacksChosen(new Set(binsByRack.map(([c]) => c)))}>
                     усі
                   </Button>

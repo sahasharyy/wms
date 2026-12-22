@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Redirect, router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ScanFlow, UnitFlow, balanceKey, skuWithHistory, type UnitCard, type UnitMode, documentFitsMode, liveDocumentProgress, unsyncedMovements, type DocumentRow, type FlowMode, type InfoResult, type ProductRow, type UUID } from '@wms/core';
+import { ScanFlow, ShelfFlow, UnitFlow, balanceKey, shelfPrompt, type ShelfFlowState, type ShelfMode, skuWithHistory, type UnitCard, documentFitsMode, liveDocumentProgress, unsyncedMovements, type DocumentRow, type FlowMode, type InfoResult, type MovementDraft, type ProductRow, type UUID } from '@wms/core';
 import type { SqliteReplica } from '@wms/local-db';
 import { Scanner } from '../components/Scanner';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
@@ -12,20 +12,19 @@ import { WebUpdateBanner } from '../components/web-offline';
 import { UpdateBanner, UpdateGate } from '../lib/app-update';
 import { useApp } from '../state/app';
 
-/** Режими лише для наклейок: увесь скан іде в UnitFlow. */
-type UnitOnlyMode = 'ship' | 'return';
-type ScreenMode = FlowMode | UnitOnlyMode;
+type ScreenMode = FlowMode | ShelfMode;
 
 const MODES: Array<{ key: ScreenMode; title: string }> = [
   { key: 'receive', title: 'Прийняття' },
-  { key: 'move', title: 'Переміщення' },
   { key: 'ship', title: 'Вивантаження' },
   { key: 'return', title: 'Повернення' },
+  { key: 'move', title: 'Переміщення' },
   { key: 'pick', title: 'Відбір' },
   { key: 'info', title: 'Довідка' },
 ];
 
-const UNIT_MODE: Record<ScreenMode, UnitMode> = { receive: 'receive', move: 'move', ship: 'ship', return: 'return', pick: 'info', info: 'info' };
+/** Прийняття, вивантаження й повернення йдуть через полички (ShelfFlow), решта — через ScanFlow. */
+const isShelfMode = (m: ScreenMode): m is ShelfMode => m === 'receive' || m === 'ship' || m === 'return';
 
 const FLASH_MS = 500;
 
@@ -40,14 +39,14 @@ export default function ScanScreen() {
   );
 }
 
-/** Екран лише показує стан ScanFlow (@wms/core) і передає йому скани й натискання. */
+/** Екран лише показує стан потоків @wms/core і передає їм скани й натискання. */
 function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: UUID; warehouseCode: string; replica: SqliteReplica }) {
   const { balances, record, status, entries } = useApp();
   const feedback = useScanFeedback();
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [flash, setFlash] = useState<'ok' | 'error' | null>(null);
 
-  // Порти читають актуальні значення через ref: ScanFlow створюється один раз на склад.
+  // Порти читають актуальні значення через ref: потоки створюються один раз на склад.
   const live = useRef({ balances, record, feedback, entries });
   live.current = { balances, record, feedback, entries };
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -70,46 +69,47 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
     },
     [],
   );
-  const flow = useMemo(
-    () =>
-      new ScanFlow(replica, warehouseId, {
-        record: (drafts) => live.current.record(drafts),
-        confirm: confirmDialog,
-        balances: () => live.current.balances,
-        unsynced: () => unsyncedMovements(live.current.entries, replica.currentCursor),
-        signal,
-      }),
-    [replica, warehouseId, signal],
+  const ports = useMemo(
+    () => ({
+      record: (drafts: MovementDraft[]) => live.current.record(drafts),
+      confirm: confirmDialog,
+      balances: () => live.current.balances,
+      unsynced: () => unsyncedMovements(live.current.entries, replica.currentCursor),
+      signal,
+    }),
+    [replica, signal],
   );
-  // Унікальні наклейки (штука чи коробка): окремий потік, та сама черга.
-  const units = useMemo(
-    () =>
-      new UnitFlow(replica, warehouseId, {
-        record: (drafts) => live.current.record(drafts),
-        unsynced: () => unsyncedMovements(live.current.entries, replica.currentCursor),
-        signal,
-      }),
-    [replica, warehouseId, signal],
-  );
+  const flow = useMemo(() => new ScanFlow(replica, warehouseId, ports), [replica, warehouseId, ports]);
+  const shelf = useMemo(() => new ShelfFlow(replica, warehouseId, ports), [replica, warehouseId, ports]);
+  // Наклейки в переміщенні й довідці: окремий потік, та сама черга.
+  const units = useMemo(() => new UnitFlow(replica, warehouseId, ports), [replica, warehouseId, ports]);
   const step = useSyncExternalStore(flow.subscribe, flow.getState);
   const unitStep = useSyncExternalStore(units.subscribe, units.getState);
-  const [unitOnly, setUnitOnly] = useState<UnitOnlyMode | null>(null);
-  const mode: ScreenMode = unitOnly ?? step.mode;
+  const shelfStep = useSyncExternalStore(shelf.subscribe, shelf.getState);
+  const [mode, setModeState] = useState<ScreenMode>('receive');
 
-  const setMode = (m: ScreenMode) => {
-    setUnitOnly(m === 'ship' || m === 'return' ? m : null);
-    units.setMode(UNIT_MODE[m]);
+  const setMode = async (next: ScreenMode) => {
+    if (next === mode) return;
+    // Незаписана картка: питаємо, перш ніж піти; відмова лишає в поточному режимі.
+    if (!(await (isShelfMode(mode) ? shelf.leave() : flow.leave()))) return;
+    units.cancel();
+    if (isShelfMode(next)) await shelf.setMode(next);
+    else {
+      units.setMode(next === 'move' ? 'move' : 'info');
+      await flow.setMode(next);
+    }
+    setModeState(next);
     setMessage(null);
-    if (m !== 'ship' && m !== 'return') void flow.setMode(m);
   };
   const onCode = (raw: string) => {
-    if (unitOnly || units.accepts(raw)) void units.scan(raw);
+    if (isShelfMode(mode)) void shelf.scan(raw);
+    else if (units.accepts(raw)) void units.scan(raw);
     else void flow.scan(raw);
   };
   const onManual = (text: string) => {
+    if (isShelfMode(mode)) return void shelf.manual(text);
     const unitCode = units.manualCode(text);
     if (unitCode) void units.scan(unitCode);
-    else if (unitOnly) void units.scan(text);
     else void flow.manual(text);
   };
 
@@ -132,7 +132,7 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
             key={x.key}
             accessibilityRole="tab"
             accessibilityState={{ selected: mode === x.key }}
-            onPress={() => setMode(x.key)}
+            onPress={() => void setMode(x.key)}
             style={[s.modeBtn, mode === x.key && s.modeBtnActive]}
           >
             <Text style={[s.modeText, mode === x.key && s.modeTextActive]}>{x.title}</Text>
@@ -141,7 +141,12 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
       </View>
 
       <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
-        <Scanner onCode={onCode} onManual={onManual} />
+        <Scanner
+          onCode={onCode}
+          onManual={onManual}
+          prompt={isShelfMode(mode) ? shelfPrompt(shelfStep) : undefined}
+          action={isShelfMode(mode) && mode !== 'ship' && shelfStep.shelf ? { title: 'Змінити поличку', onPress: () => void shelf.changeShelf() } : undefined}
+        />
 
         {message && (
           <Text style={[s.message, { color: message.ok ? colors.ok : colors.error }]} accessibilityLiveRegion="polite">
@@ -149,49 +154,21 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
           </Text>
         )}
 
-        {(unitStep.card || unitOnly) && (
-          <UnitPanel
-            mode={mode}
-            card={unitStep.card}
-            busy={unitStep.busy}
-            onQty={(n) => units.setQty(n)}
-            onShip={() => void units.ship()}
-            onCancel={() => units.cancel()}
-          />
-        )}
+        {isShelfMode(mode) && <ShelfPanel flow={shelf} step={shelfStep} />}
+        {!isShelfMode(mode) && unitStep.card && <UnitPanel mode={mode} card={unitStep.card} onCancel={() => units.cancel()} />}
 
-        {!unitStep.card && (mode === 'receive' || mode === 'pick') && (
+        {(mode === 'receive' || (mode === 'pick' && !unitStep.card)) && (
           <DocumentPicker
             type={mode === 'pick' ? 'shipment' : 'receipt'}
             replica={replica}
             warehouseId={warehouseId}
-            selected={step.document}
-            busy={step.busy}
-            onSelect={(d) => void flow.setDocument(d)}
+            selected={mode === 'pick' ? step.document : shelfStep.document}
+            busy={mode === 'pick' ? step.busy : shelfStep.busy}
+            onSelect={(d) => (mode === 'pick' ? flow.setDocument(d) : void shelf.setDocument(d))}
           />
         )}
 
         {!unitStep.card && mode === 'pick' && step.document && <PickPanel flow={flow} qtyText={qtyText} />}
-
-        {!unitStep.card && mode === 'receive' && (
-          <Card>
-            <Text style={s.label}>Комірка приймання</Text>
-            <Text style={s.big}>{step.bin ? step.bin.code : 'Відскануйте наклейку товару або комірку зони «Приймання»'}</Text>
-            {step.bin && !step.card && <Text style={s.muted}>Скануйте товар або упаковку</Text>}
-            {step.card && (
-              <>
-                <ProductLine product={step.card.product} />
-                <QtyEditor qty={step.card.qty} onChange={(n) => flow.setQty(n)} caption={qtyText(step.card.product, step.card.qty)} />
-                <BigButton
-                  title={`Прийняти ${step.card.qty} ${step.card.product.base_unit || 'шт'}`}
-                  busy={step.busy}
-                  onPress={() => void flow.acceptReceive()}
-                />
-                <BigButton title="Скасувати картку" variant="secondary" onPress={() => flow.cancelCard()} />
-              </>
-            )}
-          </Card>
-        )}
 
         {!unitStep.card && mode === 'move' && (
           <Card>
@@ -466,43 +443,81 @@ function PickPanel({ flow, qtyText }: { flow: ScanFlow; qtyText: (p: ProductRow,
   );
 }
 
-/** Картка наклейки: нова коробка — кількість; переміщення — куди; вивантаження — кнопка. */
-function UnitPanel({
-  mode,
-  card,
-  busy,
-  onQty,
-  onShip,
-  onCancel,
-}: {
-  mode: ScreenMode;
-  card: UnitCard | null;
-  busy: boolean;
-  onQty: (n: number) => void;
-  onShip: () => void;
-  onCancel: () => void;
-}) {
-  const [text, setText] = useState('');
-  useEffect(() => setText(card?.qty ? String(card.qty) : ''), [card?.label, card?.qty]);
-  if (!card) {
-    return mode === 'return' ? (
-      <Card>
-        <Text style={s.label}>Повернення</Text>
-        <Text style={s.big}>Відскануйте наклейку вивантаженого товару</Text>
-        <Text style={s.muted}>Для коробки перерахуйте, скільки повернулось, потім скануйте полицю. Повернення видно в адмінці серед надходжень.</Text>
-      </Card>
-    ) : (
-      <Card>
-        <Text style={s.label}>Вивантаження</Text>
-        <Text style={s.big}>Відскануйте наклейку товару</Text>
-        <Text style={s.muted}>Після «Вивантажити» товар зникне із залишків складу. Історія надходжень і вивантажень — в адмінці.</Text>
-      </Card>
-    );
-  }
-  const submit = () => {
-    const n = Number.parseInt(text, 10);
-    if (Number.isFinite(n) && n > 0) onQty(n);
-  };
+/** Прийняття, повернення, вивантаження: вибрана поличка й картка товару, який ще не записано. */
+function ShelfPanel({ flow, step }: { flow: ShelfFlow; step: ShelfFlowState }) {
+  const { mode, shelf, card, busy } = step;
+  const ship = mode === 'ship';
+  const unit = card?.unit ?? null;
+  const baseUnit = card?.product.base_unit || 'шт';
+  return (
+    <Card>
+      {!ship && (
+        <>
+          <Text style={s.label}>{mode === 'return' ? 'Повертаємо на поличку' : 'Приймаємо на поличку'}</Text>
+          <Text style={s.big}>{shelf ? shelf.code : 'Скануйте поличку'}</Text>
+          {shelf && !card && <Text style={s.muted}>Скануйте товари один за одним — усі ляжуть на цю поличку</Text>}
+        </>
+      )}
+      {ship && !card && (
+        <>
+          <Text style={s.label}>Вивантаження</Text>
+          <Text style={s.big}>Скануйте товар для відвантаження</Text>
+          <Text style={s.muted}>Потім — поличку, з якої його взято. І так для кожного товару.</Text>
+        </>
+      )}
+      {card && (
+        <>
+          {unit && (
+            <Text style={s.label}>
+              {unit.kind === 'box' ? 'Коробка' : 'Штука'} · {unit.label}
+            </Text>
+          )}
+          <ProductLine product={card.product} />
+          {!unit && card.qty !== null && <QtyEditor qty={card.qty} onChange={(n) => flow.setQty(n)} caption={flow.qtyText(card.product, card.qty)} />}
+          {unit && ship && <Text style={s.line}>Кількість: {card.qty} {baseUnit}</Text>}
+          {unit && !ship && <BoxQty key={unit.label} returned={mode === 'return'} qty={card.qty} onQty={(n) => flow.setQty(n)} />}
+          {ship ? (
+            <Text style={s.next}>Тепер скануйте поличку, з якої берете{unit?.bin ? ` (за обліком ${unit.bin.code})` : ''}</Text>
+          ) : (
+            <BigButton
+              title={card.qty ? `${mode === 'return' ? 'Повернути' : 'Прийняти'} ${card.qty} ${baseUnit}` : 'Введіть кількість'}
+              busy={busy}
+              disabled={!card.qty}
+              onPress={() => void flow.accept()}
+            />
+          )}
+          <BigButton title="Скасувати картку" variant="secondary" onPress={() => flow.cancelCard()} />
+        </>
+      )}
+    </Card>
+  );
+}
+
+/** Скільки в коробці: передається одразу під час набору, щоб кнопка запису показувала те саме число. */
+function BoxQty({ returned, qty, onQty }: { returned: boolean; qty: number | null; onQty: (n: number) => void }) {
+  const [text, setText] = useState(qty ? String(qty) : '');
+  return (
+    <View style={s.qtyWrap}>
+      <Text style={s.strong}>{returned ? 'Скільки повернулось у коробці?' : 'Скільки в коробці?'}</Text>
+      <TextInput
+        style={s.qtyInput}
+        value={text}
+        onChangeText={(v) => {
+          const digits = v.replace(/[^0-9]/g, '');
+          setText(digits);
+          onQty(Number(digits));
+        }}
+        keyboardType="number-pad"
+        placeholder="0"
+        selectTextOnFocus
+        accessibilityLabel="Кількість у коробці"
+      />
+    </View>
+  );
+}
+
+/** Картка наклейки: переміщення — куди; довідка — де лежить. */
+function UnitPanel({ mode, card, onCancel }: { mode: FlowMode; card: UnitCard; onCancel: () => void }) {
   const statusText =
     card.status === 'in_stock' ? `На складі${card.bin ? `, комірка ${card.bin.code}` : ''}` : card.status === 'shipped' ? 'Вивантажено' : card.status === 'lost' ? 'Не знайдено на інвентаризації' : 'Ще не прийнято';
   return (
@@ -511,34 +526,10 @@ function UnitPanel({
         {card.kind === 'box' ? 'Коробка' : 'Штука'} · {card.label}
       </Text>
       <ProductLine product={card.product} />
-      {mode === 'info' || !card.isNew ? (
-        <>
-          <Text style={s.line}>{statusText}</Text>
-          {card.qty !== null && <Text style={s.line}>Кількість: {card.qty} {card.product.base_unit || 'шт'}</Text>}
-        </>
-      ) : null}
-      {card.isNew && card.kind === 'box' && (
-        <View style={s.qtyWrap}>
-          <Text style={s.strong}>{mode === 'return' ? 'Скільки повернулось у коробці?' : 'Скільки в коробці?'}</Text>
-          <TextInput
-            style={s.qtyInput}
-            value={text}
-            onChangeText={(v) => setText(v.replace(/[^0-9]/g, ''))}
-            onEndEditing={submit}
-            onSubmitEditing={submit}
-            keyboardType="number-pad"
-            placeholder="0"
-            selectTextOnFocus
-            accessibilityLabel="Кількість у коробці"
-          />
-        </View>
-      )}
-      {(mode === 'receive' || mode === 'return') && card.isNew && <Text style={s.next}>{card.qty ? 'Тепер скануйте полицю' : 'Введіть кількість, потім скануйте полицю'}</Text>}
+      <Text style={s.line}>{statusText}</Text>
+      {card.qty !== null && <Text style={s.line}>Кількість: {card.qty} {card.product.base_unit || 'шт'}</Text>}
       {mode === 'move' && <Text style={s.next}>Тепер скануйте комірку, куди перекладаєте</Text>}
-      {mode === 'ship' && card.status === 'in_stock' && (
-        <BigButton title={`Вивантажити ${card.qty ?? ''} ${card.product.base_unit || 'шт'}`} busy={busy} onPress={onShip} />
-      )}
-      <BigButton title={mode === 'info' ? 'Закрити' : 'Скасувати'} variant="secondary" onPress={onCancel} />
+      <BigButton title={mode === 'move' ? 'Скасувати' : 'Закрити'} variant="secondary" onPress={onCancel} />
     </Card>
   );
 }

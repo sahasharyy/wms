@@ -9,12 +9,13 @@ import { formatQty } from './units';
 import { scanErrors } from './i18n/uk';
 
 /**
- * Кроки головного екрана сканування (приймання / переміщення / довідка) без залежності від UI.
+ * Кроки головного екрана сканування (переміщення / відбір / довідка) без залежності від UI.
+ * Прийняття, вивантаження й повернення — ShelfFlow.
  * Екран лише показує `state`, передає скани й натискання кнопок і реалізує порти:
  * запис рухів у чергу, діалог підтвердження, звуковий і кольоровий відгук.
  */
 
-export type FlowMode = 'receive' | 'move' | 'pick' | 'info';
+export type FlowMode = 'move' | 'pick' | 'info';
 
 export interface FlowLookup extends ScanLookup {
   bin(id: UUID): BinRow | undefined;
@@ -53,7 +54,7 @@ export type InfoResult =
 
 export interface FlowState {
   mode: FlowMode;
-  /** Приймання: комірка зони приймання. Переміщення: комірка-джерело. */
+  /** Комірка-джерело. */
   bin: BinRow | null;
   card: ItemCard | null;
   /** Переміщення: обрано «Перенести весь вміст», чекаємо комірку призначення. */
@@ -61,15 +62,14 @@ export interface FlowState {
   info: InfoResult | null;
   /** Іде запис або діалог: нові скани ігноруються. */
   busy: boolean;
-  /** Приймання чи відбір за документом: рухи записуються з його id. null — без документа. */
+  /** Відбір за документом: рухи записуються з його id. null — без документа. */
   document: DocumentRow | null;
   /** Відбір: комірка зони відвантаження, куди кладеться відібране. */
   target: BinRow | null;
 }
 
 export const flowText = {
-  rack: 'Це етикетка стелажа. Скануйте комірку',
-  notReceiving: 'Для приймання відскануйте комірку зони «Приймання»',
+  rack: 'Це етикетка стелажа. Скануйте поличку',
   emptyBin: 'За обліком комірка порожня — переносити нічого',
   sameBin: 'Це та сама комірка. Відскануйте комірку призначення',
   changeModeTitle: 'Змінити режим?',
@@ -94,10 +94,10 @@ export const flowText = {
 };
 
 /** Режим, у якому працює документ цього типу. */
-const MODE_OF_DOCUMENT: Partial<Record<DocumentRow['type'], FlowMode>> = { receipt: 'receive', shipment: 'pick', inter_transfer: 'pick' };
+const MODE_OF_DOCUMENT: Partial<Record<DocumentRow['type'], FlowMode | 'receive'>> = { receipt: 'receive', shipment: 'pick', inter_transfer: 'pick' };
 
 /** Документ підходить режиму: міжскладське переміщення — відбір у відправника, приймання в отримувача. */
-export function documentFitsMode(doc: DocumentRow, mode: FlowMode, warehouseId: UUID): boolean {
+export function documentFitsMode(doc: DocumentRow, mode: FlowMode | 'receive', warehouseId: UUID): boolean {
   if (doc.type === 'inter_transfer') {
     return (mode === 'pick' && doc.warehouse_id === warehouseId) || (mode === 'receive' && doc.counterpart_warehouse_id === warehouseId);
   }
@@ -108,7 +108,7 @@ const EMPTY: Omit<FlowState, 'mode' | 'document' | 'target'> = { bin: null, card
 
 export class ScanFlow {
   private readonly session: ScanSession;
-  private _state: FlowState = { mode: 'receive', document: null, target: null, ...EMPTY };
+  private _state: FlowState = { mode: 'move', document: null, target: null, ...EMPTY };
   private readonly listeners = new Set<() => void>();
   private readonly documentByMode = new Map<FlowMode, DocumentRow>();
 
@@ -176,32 +176,33 @@ export class ScanFlow {
 
   // ───────────── дії користувача ─────────────
 
-  async setMode(mode: FlowMode): Promise<void> {
+  /** Вийти з режиму: незаписану картку — лише після підтвердження. false — користувач лишається. */
+  async leave(): Promise<boolean> {
     const s = this._state;
-    if (mode === s.mode || s.busy) return;
+    if (s.busy) return false;
     if (s.card || s.wholeBin) {
       const yes = await this.guard(() => this.ports.confirm(flowText.changeModeTitle, flowText.changeModeMessage, flowText.changeModeOk));
-      if (!yes) return;
+      if (!yes) return false;
     }
     this.session.reset();
-    // Документ памʼятається за режимом: розміщення між прийманнями не губить обране приймання.
+    this.set(EMPTY);
+    return true;
+  }
+
+  async setMode(mode: FlowMode): Promise<void> {
+    const s = this._state;
+    if (mode === s.mode || !(await this.leave())) return;
+    // Документ памʼятається за режимом: переміщення посеред відбору не губить обране замовлення.
     if (s.document) this.documentByMode.set(s.mode, s.document);
     const doc = this.documentByMode.get(mode) ?? null;
     const fits = doc && documentFitsMode(doc, mode, this.warehouseId) ? doc : null;
     this.set({ mode, ...EMPTY, document: fits, target: this.targetFor(fits, mode) });
   }
 
-  /**
-   * Обрати документ (або null — без документа). Приймання: відкрита картка спершу записується в
-   * попередній. Відбір: незаписана картка відкидається (комірки відвантаження ще могло не бути).
-   */
-  async setDocument(doc: DocumentRow | null): Promise<void> {
+  /** Обрати замовлення (або null). Незаписана картка відкидається: комірки відвантаження ще могло не бути. */
+  setDocument(doc: DocumentRow | null): void {
     const s = this._state;
     if (s.busy || s.document?.id === (doc?.id ?? null)) return;
-    if (s.card && s.mode === 'receive') {
-      const ok = await this.guard(() => this.commitReceive());
-      if (!ok) return;
-    }
     if (!doc) this.documentByMode.delete(s.mode);
     this.set({ document: doc, card: null, target: this.targetFor(doc, s.mode) ?? (doc?.type === 'shipment' && s.target && this.lookup.zoneTypeOfBin(s.target.id) === 'shipping' ? s.target : null) });
   }
@@ -289,15 +290,6 @@ export class ScanFlow {
     this.set({ card: { ...s.card, qty: Math.max(1, Math.floor(qty)) } });
   }
 
-  /** Приймання: кнопка «Прийняти N». */
-  async acceptReceive(): Promise<void> {
-    const s = this._state;
-    if (s.busy || s.mode !== 'receive' || !s.card || !s.bin) return;
-    await this.guard(async () => {
-      if (await this.commitReceive()) this.set({ card: null });
-    });
-  }
-
   /** Переміщення: «Перенести весь вміст». */
   chooseWholeBin(): void {
     const s = this._state;
@@ -336,34 +328,6 @@ export class ScanFlow {
       this.ports.signal(false, flowText.recordFailed(e instanceof Error ? e.message : String(e)));
       return false;
     }
-  }
-
-  private async commitReceive(): Promise<boolean> {
-    const { card, bin, document } = this._state;
-    if (!card || !bin) return true;
-    const { product, qty } = card;
-    // Приймання переміщення між складами — із власної комірки «В дорозі», а не ззовні.
-    let from: BinRow | null = null;
-    if (document?.type === 'inter_transfer') {
-      from = this.transitBinOf(this.warehouseId);
-      if (!from) {
-        this.ports.signal(false, flowText.noTransitBin);
-        return false;
-      }
-      const inTransit = this.bookQty(product.id, from.id);
-      if (qty > inTransit) {
-        const yes = await this.ports.confirm(
-          flowText.overTransitTitle,
-          `${product.name}: у дорозі за обліком ${this.qtyText(product, Math.max(inTransit, 0))}, приймаєте ${this.qtyText(product, qty)}. Сервер зафіксує розбіжність для завідувача.`,
-          flowText.overBookOk,
-        );
-        if (!yes) return false;
-      }
-    }
-    return this.commit(
-      [{ product_id: product.id, from_bin_id: from?.id ?? null, to_bin_id: bin.id, qty_base: qty, ...(document ? { document_id: document.id } : {}) }],
-      `Прийнято: ${product.name}, ${this.qtyText(product, qty)} → ${bin.code}`,
-    );
   }
 
   private async commitMove(dest: BinRow): Promise<boolean> {
@@ -541,42 +505,6 @@ export class ScanFlow {
         this.set({ info: this.infoForBin(out.bin) });
         signal(true, `Комірка ${out.bin.code}`);
       }
-      return;
-    }
-
-    if (s.mode === 'receive') {
-      if (out.type === 'bin') {
-        if (this.lookup.zoneTypeOfBin(out.bin.id) !== 'receiving') {
-          this.session.activeBin = prevBin;
-          return signal(false, flowText.notReceiving);
-        }
-        if (s.card && s.bin && s.bin.id !== out.bin.id) {
-          // Інша комірка приймання: відкрита картка записується в попередню.
-          if (!(await this.commitReceive())) {
-            this.session.activeBin = prevBin;
-            return;
-          }
-          this.set({ bin: out.bin, card: null });
-          return;
-        }
-        this.set({ bin: out.bin });
-        return signal(true, `Комірка приймання ${out.bin.code}`);
-      }
-      if (s.card && s.card.product.id === out.product.id) {
-        this.set({ card: { ...s.card, qty: s.card.qty + out.qty_base } });
-        return signal(true, `+${this.qtyText(out.product, out.qty_base)}`);
-      }
-      // Інший товар: попередня картка спершу записується.
-      if (s.card && !(await this.commitReceive())) return;
-      if (s.document && !this.lookup.documentLines(s.document.id).some((l) => l.product_id === out.product.id)) {
-        const yes = await this.ports.confirm(flowText.unplannedTitle, flowText.unplannedMessage(out.product.name, s.document.number), flowText.unplannedOk);
-        if (!yes) {
-          this.set({ card: null });
-          return signal(false, flowText.unplannedSkipped);
-        }
-      }
-      this.set({ bin: out.bin, card: { product: out.product, qty: out.qty_base } });
-      if (!s.card) signal(true, out.product.name);
       return;
     }
 

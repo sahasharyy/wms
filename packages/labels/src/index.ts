@@ -268,7 +268,7 @@ export async function renderLabelsPdf(items: LabelItem[], fonts: LabelFonts, opt
 /** Рядки з бази в тому вигляді, як їх вибирають скрипт і адмінка. */
 export interface LabelData {
   warehouse: { code: string; name: string };
-  bins: Array<{ code: string; label: string; zone_code: string; zone_type: string; rack_code: string | null; is_active: boolean }>;
+  bins: Array<{ code: string; label: string; zone_code: string; zone_type: string; rack_code: string | null; is_active: boolean; /** Для підпису «Стелаж A-01, поличка 2». */ level?: number | null; position?: number | null }>;
   racks: Array<{ code: string; label: string }>;
   products: Array<{ sku: string; name: string; label: string; is_active: boolean }>;
   packs: Array<{ sku: string; product_name: string; name: string; factor: number; base_unit: string; label: string; is_active: boolean }>;
@@ -300,13 +300,22 @@ export function orderedBins(data: LabelData) {
   return { service, storage };
 }
 
+/** Підпис етикетки зберігання: «Стелаж A-01, поличка 2», а для підлоги — «Місце без стелажа». */
+function shelfNote(b: LabelData['bins'][number], wide: ReadonlySet<string | null>): string {
+  if (b.rack_code === null) return 'Місце без стелажа';
+  if (b.level == null) return `Стелаж ${b.rack_code}`;
+  return `Стелаж ${b.rack_code}, поличка ${b.level}${wide.has(b.rack_code) ? `, місце ${b.position}` : ''}`;
+}
+
 /** Рядки з бази → етикетки для PDF: комірки, стелажі, товари, упаковки (лише активні). */
 export function labelItems(data: LabelData): LabelItem[] {
   const wh = data.warehouse.code;
   const { service, storage } = orderedBins(data);
+  // Номер позиції потрібен лише там, де поличку поділено на кілька місць.
+  const wide = new Set(data.bins.filter((b) => b.is_active && (b.position ?? 1) > 1).map((b) => b.rack_code));
   return [
     ...service.map((b): LabelItem => ({ kind: 'bin', label: b.label, warehouseCode: wh, code: b.code, note: ZONE_NAMES[b.zone_type] })),
-    ...storage.map((b): LabelItem => ({ kind: 'bin', label: b.label, warehouseCode: wh, code: b.code })),
+    ...storage.map((b): LabelItem => ({ kind: 'bin', label: b.label, warehouseCode: wh, code: b.code, note: shelfNote(b, wide) })),
     ...[...data.racks].sort(byCode).map((r): LabelItem => ({ kind: 'rack', label: r.label, warehouseCode: wh, code: r.code })),
     ...data.products
       .filter((p) => p.is_active)

@@ -60,4 +60,24 @@ describe('labelItems (PDF)', () => {
     expect(labelText(items[0]!).subtitle).toBe('Приймання');
     expect(labelText(items[6]!).subtitle).toBe('Коробка 12 шт · Ікс');
   });
+
+  test('підпис полички: стелаж і номер; місце — лише де поличку поділено; підлога — окремо', async () => {
+    const { labelItems } = await import('../scripts/labels.ts');
+    const { labelText } = await import('@wms/labels');
+    const bin = (code: string, rack_code: string | null, level: number | null, position: number | null) => ({
+      code, label: '00000001', zone_code: 'A', zone_type: 'storage', rack_code, is_active: true, level, position,
+    });
+    const items = labelItems({
+      warehouse: { code: 'S1', name: 'Склад' },
+      bins: [bin('A-01-1-1', 'A-01', 1, 1), bin('A-02-3-1', 'A-02', 3, 1), bin('A-02-3-2', 'A-02', 3, 2), bin('A-M01', null, null, null)],
+      racks: [], products: [], packs: [],
+    });
+    const notes = Object.fromEntries(items.map((i) => ['code' in i ? i.code : '', labelText(i).subtitle]));
+    expect(notes).toEqual({
+      'A-01-1-1': 'Стелаж A-01, поличка 1',
+      'A-02-3-1': 'Стелаж A-02, поличка 3, місце 1',
+      'A-02-3-2': 'Стелаж A-02, поличка 3, місце 2',
+      'A-M01': 'Місце без стелажа',
+    });
+  });
 });

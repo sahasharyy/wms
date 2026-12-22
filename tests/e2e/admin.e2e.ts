@@ -276,7 +276,7 @@ try {
     await page.getByText(/Стелаж .+ додано/).waitFor();
     const [code, bins] = q(`select r.code || '|' || count(b.*) from racks r join bins b on b.rack_id = r.id join zones z on z.id = r.zone_id
                             where z.code = '${zone.split(' ')[0]}' group by r.code`).split('|');
-    expectEq(bins, '12', `комірки нового стелажа ${code}`);
+    expectEq(bins, '4', `по одній комірці на поличку нового стелажа ${code}`);
   });
 
   let rackCode = '';
@@ -413,7 +413,7 @@ try {
     await page.getByText('Комірка A-01-2-3 має залишок 7').waitFor();
     const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Етикетки PDF' }).click()]);
     const pdf = await PDFDocument.load(readFileSync(await dl.path()));
-    // 12 комірок + етикетка стелажа = 13 на аркуші 3×8 → 1 сторінка.
+    // 12 комірок на аркуші 3×8 → 1 сторінка.
     expectEq(pdf.getPageCount(), 1, 'сторінок PDF стелажа');
   });
 
@@ -473,9 +473,9 @@ try {
   });
 
   await step('сторінка етикеток: увесь склад у PDF', async () => {
-    // Усі активні комірки (службові, стелажів, без стелажів) і торці стелажів — з плану й зі сторінки етикеток однаково.
+    // По одному коду на поличку, місце без стелажа й службову зону (без «В дорозі» і торців стелажів) — з плану й зі сторінки однаково.
     const k1 = `warehouse_id = (select id from warehouses where code = 'K1')`;
-    const expected = Number(q(`select (select count(*) from bins where is_active and ${k1}) + (select count(*) from racks where deleted_at is null and ${k1})`));
+    const expected = Number(q(`select count(*) from bins b join zones z on z.id = b.zone_id where b.is_active and z.type <> 'transit' and b.${k1}`));
     const [whole] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Етикетки всього складу' }).click()]);
     expectEq((await PDFDocument.load(readFileSync(await whole.path()))).getPageCount(), Math.ceil(expected / 24), 'аркушів на весь склад');
 
