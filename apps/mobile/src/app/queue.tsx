@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { formatQty, uk, type OutboxEntry, type UUID } from '@wms/core';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
+import { WebOfflineCard, WebUpdateBanner } from '../components/web-offline';
+import { confirmDialog } from '../lib/confirm';
 import { GATE_TEST_ENABLED } from '../lib/gate';
 import { useApp } from '../state/app';
 
@@ -49,15 +51,14 @@ export default function QueueScreen() {
     }
   };
 
-  const askDismiss = (e: OutboxEntry) =>
-    Alert.alert(
+  const askDismiss = async (e: OutboxEntry) => {
+    const ok = await confirmDialog(
       'Прибрати з телефона?',
       'Операцію не буде відправлено повторно. Прибирайте лише після того, як завідувач розібрав її в адмінці.',
-      [
-        { text: 'Скасувати', style: 'cancel' },
-        { text: 'Прибрати', style: 'destructive', onPress: () => void dismissRejected(e.record.id) },
-      ],
+      'Прибрати',
     );
+    if (ok) await dismissRejected(e.record.id);
+  };
 
   const doLogout = async (force: boolean) => {
     try {
@@ -67,15 +68,13 @@ export default function QueueScreen() {
       const msg = e instanceof Error ? e.message : String(e);
       const m = /^pending:(\d+)$/.exec(msg);
       if (!m) return setError(msg);
-      Alert.alert(
+      const ok = await confirmDialog(
         'Є невідправлені операції',
         `На телефоні ${m[1]} операцій, які ще не дійшли на сервер. ` +
           'Після виходу вони лишаться на телефоні, але інший користувач не зможе увійти, доки їх не відправлять під вашим обліковим записом.',
-        [
-          { text: 'Скасувати', style: 'cancel' },
-          { text: 'Вийти все одно', style: 'destructive', onPress: () => void doLogout(true) },
-        ],
+        'Вийти все одно',
       );
+      if (ok) await doLogout(true);
     }
   };
 
@@ -102,7 +101,7 @@ export default function QueueScreen() {
         {e.state === 'rejected' && (
           <>
             <Text style={s.error}>{e.error ? uk.rejectErrors[e.error] ?? e.error : 'Причину не вказано'}</Text>
-            <BigButton title="Прибрати з телефона" variant="secondary" onPress={() => askDismiss(e)} />
+            <BigButton title="Прибрати з телефона" variant="secondary" onPress={() => void askDismiss(e)} />
           </>
         )}
       </Card>
@@ -112,11 +111,13 @@ export default function QueueScreen() {
   return (
     <SafeAreaView style={s.screen} edges={['bottom']}>
       <StatusBanner />
+      <WebUpdateBanner />
       <FlatList
         data={list}
         keyExtractor={(e) => e.record.id}
         renderItem={renderItem}
         contentContainerStyle={s.content}
+        ListFooterComponent={<WebOfflineCard />}
         ListHeaderComponent={
           <View style={s.header}>
             {status.lastError && <Text style={s.error}>Остання помилка синхронізації: {status.lastError}</Text>}

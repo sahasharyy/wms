@@ -8,6 +8,7 @@ import { Scanner } from '../components/Scanner';
 import { BigButton, Card, StatusBanner, colors } from '../components/ui';
 import { confirmDialog } from '../lib/confirm';
 import { useScanFeedback } from '../lib/feedback';
+import { WebUpdateBanner } from '../components/web-offline';
 import { UpdateBanner, UpdateGate } from '../lib/app-update';
 import { useApp } from '../state/app';
 
@@ -124,6 +125,7 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
     <SafeAreaView style={[s.screen, { backgroundColor: flashBg }]} edges={['top', 'bottom']}>
       <StatusBanner />
       <UpdateBanner />
+      <WebUpdateBanner />
       <View style={s.modes}>
         {MODES.map((x) => (
           <Pressable
@@ -526,6 +528,7 @@ function UnitPanel({
             onSubmitEditing={submit}
             keyboardType="number-pad"
             placeholder="0"
+            selectTextOnFocus
             accessibilityLabel="Кількість у коробці"
           />
         </View>

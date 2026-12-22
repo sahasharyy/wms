@@ -8,7 +8,7 @@
 // Chromium отримує фейкове відео з QR комірки, а розпізнає його zxing-wasm з нашого ж сайту, як у Safari.
 // Не перевіряє: камеру, звук і вібрацію, діалоги Alert (у react-native-web вони не показуються).
 import { spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -70,7 +70,11 @@ const MIME: Record<string, string> = {
   '.ttf': 'font/ttf',
   '.wav': 'audio/wav',
   '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
 };
+
+/** Підміна файлів сайту: крок оновлення «викладає» нову версію, не перезбираючи застосунок. */
+const webOverride = new Map<string, string>();
 
 const web = createServer((req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
@@ -84,9 +88,17 @@ const web = createServer((req, res) => {
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Cross-Origin-Embedder-Policy': 'require-corp',
   });
-  createReadStream(file).pipe(res);
+  const override = webOverride.get(file);
+  if (override !== undefined) res.end(override);
+  else createReadStream(file).pipe(res);
 });
-await new Promise<void>((r) => web.listen(WEB_PORT, '127.0.0.1', r));
+const startWeb = () => new Promise<void>((r) => web.listen(WEB_PORT, '127.0.0.1', r));
+const stopWeb = () =>
+  new Promise<void>((r) => {
+    web.close(() => r());
+    web.closeAllConnections();
+  });
+await startWeb();
 const fake = await startFakeSupabase(SUPABASE_PORT);
 const kom1 = fake.users.kom1!;
 // Відкритий документ приймання: телефон отримує його з першою синхронізацією.
@@ -390,7 +402,12 @@ try {
     await text('Ця наклейка не вивантажувалась із цього складу — повертати нічого. Якщо її ще не приймали, оберіть «Прийняття»').waitFor();
     await manual(unitQr(0));
     await text('Скільки повернулось у коробці?').waitFor();
-    await page.getByLabel('Кількість у коробці').filter({ visible: true }).fill('20');
+    // Поле вже містить вивантажені 24: набране з клавіатури має їх замінити, а не дописатися («2420»).
+    const returned = page.getByLabel('Кількість у коробці').filter({ visible: true });
+    await waitFor('підставлена кількість', () => returned.inputValue(), (v) => v === '24');
+    await returned.click();
+    await waitFor('число виділено', () => returned.evaluate((el: HTMLInputElement) => el.selectionEnd! - el.selectionStart!), (n) => n === 2);
+    await page.keyboard.type('20');
     await page.getByLabel('Кількість у коробці').filter({ visible: true }).press('Enter');
     await manual('A-01-1-2');
     await text('Повернено: Фарба 10 л, 20 → A-01-1-2').waitFor();
@@ -498,8 +515,87 @@ try {
     await text('Усе відправлено').waitFor();
   });
 
-  await step('вихід', async () => {
+  await step('без мережі й без сайту: застосунок відкривається з нуля, операція чекає й відправляється сама', async () => {
     await page.goBack();
+    await text('Застосунок збережено на телефоні: відкриється і без мережі.').waitFor();
+    const before = (await movements()).length;
+    // Сайту немає зовсім (не лише прапорець офлайну в браузері): сторінка, код і wasm — тільки зі збереженої копії.
+    await stopWeb();
+    await page.context().setOffline(true);
+    try {
+      await page.goto(`http://127.0.0.1:${WEB_PORT}/scan`);
+      await text('Офлайн').waitFor();
+      if (!(await page.evaluate(() => self.crossOriginIsolated))) throw new Error('копія без COOP/COEP: локальна база не відкриється');
+      const range = await page.evaluate(async () => {
+        const sound = performance.getEntriesByType('resource').map((e) => e.name).find((n) => n.endsWith('.wav'));
+        if (!sound) return 'звук не завантажувався';
+        const part = await fetch(sound, { headers: { Range: 'bytes=0-1' } });
+        return `${part.status} ${(await part.arrayBuffer()).byteLength}`;
+      });
+      if (range !== '206 2') throw new Error(`звук частинами (Safari): ${range}`);
+      await manual('RCV');
+      await text('Комірка приймання RCV').waitFor();
+      await manual('BLT-M8x40');
+      await page.getByLabel('Кількість').fill('7');
+      await page.getByLabel('Кількість').press('Enter');
+      await text('Прийняти 7 шт').click();
+      await text(/^Прийнято: Болт/).waitFor();
+      await text(/^1 операці/).waitFor();
+      // Закрили й відкрили ще раз — операція на місці.
+      // Старт з /queue веде на сканер: інакше в застосунку з іконки не було б кнопки «Назад».
+      await page.goto(`http://127.0.0.1:${WEB_PORT}/queue`);
+      await text(/^Черга \(1\)/).click();
+      await text('Очікує відправки').waitFor();
+      // Вихід із невідправленим питає підтвердження; відмова лишає в застосунку.
+      const question = page.waitForEvent('dialog').then(async (d: { message(): string; dismiss(): Promise<void> }) => {
+        await d.dismiss();
+        return d.message();
+      });
+      await text('Вийти').click();
+      if (!/невідправлені операції/.test(await question)) throw new Error('немає попередження про чергу');
+      await text('Очікує відправки').waitFor();
+    } finally {
+      await startWeb();
+      await page.context().setOffline(false);
+    }
+    const all = await waitFor('офлайн-операція на сервері', movements, (v) => v.length === before + 1);
+    if (all.at(-1)!.qty !== 7) throw new Error(JSON.stringify(all.at(-1)));
+    await text('Усе відправлено').waitFor();
+  });
+
+  await step('нова версія сайту: пошкоджена не встановлюється, справна — за кнопкою', async () => {
+    const swFile = join(OUT, 'sw.js');
+    const indexFile = join(OUT, 'index.html');
+    const sw = readFileSync(swFile, 'utf8');
+    const version = /const VERSION = '([0-9a-f]+)'/.exec(sw)![1]!;
+    const checkUpdate = () => page.evaluate(async () => void (await (await navigator.serviceWorker.getRegistration())!.update().catch(() => undefined)));
+    const cacheNames = (): Promise<string[]> => page.evaluate(() => caches.keys());
+
+    // Викладання обірвалося: один файл не той, що в переліку.
+    webOverride.set(swFile, sw.replace(version, 'broken').replace(/("\/icon-192\.png": ")[0-9a-f]{64}/, `$1${'0'.repeat(64)}`));
+    await checkUpdate();
+    await waitFor(
+      'пошкоджену версію відкинуто',
+      () => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())!.installing),
+      (installing) => !installing,
+    );
+    if ((await cacheNames()).join() !== `wms-sklad-${version}`) throw new Error(`кеші: ${await cacheNames()}`);
+    if (await text('Є нова версія — оновити').count()) throw new Error('пропонує пошкоджену версію');
+
+    webOverride.set(swFile, sw.replace(version, 'next'));
+    webOverride.set(indexFile, readFileSync(indexFile, 'utf8').replace('</head>', '<meta name="e2e-next" content="1" /></head>'));
+    await checkUpdate();
+    await text('Є нова версія — оновити').waitFor();
+    if (await page.locator('meta[name="e2e-next"]').count()) throw new Error('версія змінилася без дозволу');
+    await text('Є нова версія — оновити').click();
+    await page.locator('meta[name="e2e-next"]').waitFor({ state: 'attached' });
+    await text(/^Черга \(0\)/).click();
+    await text('Робота без мережі').waitFor();
+    await waitFor('лишилася тільки нова копія', cacheNames, (names) => names.join() === 'wms-sklad-next');
+    webOverride.clear();
+  });
+
+  await step('вихід', async () => {
     await text('Вийти').click();
     await page.getByPlaceholder('Пароль').waitFor();
   });
