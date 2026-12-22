@@ -387,10 +387,7 @@ try {
     await manual(unitQr(1));
     await text('Цієї наклейки немає на складі: спершу прийміть її').waitFor();
     await manual(unitQr(0));
-    await text('Кількість: 24 шт').waitFor();
-    await text('Скануйте поличку, з якої берете (за обліком A-01-1-2)').waitFor();
-    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'вивантаження-поличка.png') });
-    await manual('A-01-1-2');
+    // Наклейка унікальна: поличку не питаємо.
     await text('Вивантажено: Фарба 10 л, 24 шт ← A-01-1-2').waitFor();
     await text('Скануйте товар для відвантаження').waitFor();
     const u = await waitFor(
@@ -432,7 +429,6 @@ try {
     // Повернуту коробку знову вивантажуємо, щоб далі інвентаризація бачила полицю як раніше.
     await page.getByRole('tab', { name: 'Вивантаження' }).click();
     await manual(unitQr(0));
-    await manual('A-01-1-2');
     await text('Вивантажено: Фарба 10 л, 20 шт ← A-01-1-2').waitFor();
     await waitFor(
       'повторне вивантаження на сервері',
@@ -461,6 +457,21 @@ try {
     if (got !== JSON.stringify([[null, 'RCV', 9], ['RCV', 'A-01-2-1', 9], ['A-01-2-1', 'SHP', 9], ['SHP', null, 9]])) throw new Error(got);
     const rejected = await fake.db.query<{ n: number }>('select count(*)::int as n from rejected_records where error not like $1', ['unit_%']);
     if (rejected.rows[0]!.n) throw new Error('сервер відхилив рух');
+
+    // Прийняте в зону приймання й не розміщене відвантажується кнопкою, без скану місця.
+    await page.getByRole('tab', { name: 'Прийняття' }).click();
+    await manual('RCV');
+    await manual('NUT-M8');
+    await text('Прийняти 1 шт').click();
+    await text(/^Прийнято: .+ → RCV$/).waitFor();
+    await page.getByRole('tab', { name: 'Вивантаження' }).click();
+    await manual('NUT-M8');
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'вивантаження-з-приймання.png') });
+    await page.getByRole('button', { name: /^Відвантажити 1 шт з RCV$/ }).click();
+    await text(/^Вивантажено: .+ ← RCV$/).waitFor();
+    const more = await waitFor('ще три рухи', movements, (v) => v.length === before + 7);
+    const tail = JSON.stringify(more.slice(before + 4).map((m) => [m.from, m.to, m.qty]));
+    if (tail !== JSON.stringify([[null, 'RCV', 1], ['RCV', 'SHP', 1], ['SHP', null, 1]])) throw new Error(tail);
   });
 
   await step('інвентаризація стелажа: сліпий перерахунок, порожня комірка, розбіжності на сервері', async () => {

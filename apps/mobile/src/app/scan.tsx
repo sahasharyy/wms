@@ -148,7 +148,7 @@ function ScanWorkspace({ warehouseId, warehouseCode, replica }: { warehouseId: U
         <Scanner
           onCode={onCode}
           onManual={onManual}
-          prompt={isShelfMode(mode) ? shelfPrompt(shelfStep, openFloor) : undefined}
+          prompt={isShelfMode(mode) ? shelfPrompt(shelfStep, openFloor, shelf.source()) : undefined}
           action={shelfAction ? { title: shelfAction, onPress: () => void shelf.changeShelf() } : undefined}
         />
 
@@ -475,6 +475,8 @@ function ShelfPanel({
   const ship = mode === 'ship';
   const unit = card?.unit ?? null;
   const baseUnit = card?.product.base_unit || 'шт';
+  const source = flow.source();
+  const places = ship && card && !shelf ? flow.places(card.product.id) : [];
   if (choice) {
     return (
       <Card>
@@ -488,7 +490,7 @@ function ShelfPanel({
   const verb = ship ? 'Відвантажити' : mode === 'return' ? 'Повернути' : 'Прийняти';
   return (
     <Card>
-      {openFloor && (
+      {openFloor && (shelf || !ship) && (
         <>
           <Text style={s.label}>{ship ? 'Відвантаження зі складу' : mode === 'return' ? 'Повернення на склад' : 'Прийняття на склад'}</Text>
           <Text style={s.big}>{shelf ? warehouseCode : 'Скануйте код складу'}</Text>
@@ -502,11 +504,11 @@ function ShelfPanel({
           {shelf && !card && <Text style={s.muted}>Скануйте товари один за одним — усі ляжуть на цю поличку</Text>}
         </>
       )}
-      {!openFloor && ship && !card && (
+      {ship && !shelf && !card && (
         <>
           <Text style={s.label}>Вивантаження</Text>
           <Text style={s.big}>Скануйте товар для відвантаження</Text>
-          <Text style={s.muted}>Потім — поличку, з якої його взято. І так для кожного товару.</Text>
+          <Text style={s.muted}>Унікальна наклейка списується одразу. Для звичайного коду вкажете кількість, а поличку — лише якщо товар лежить у кількох місцях.</Text>
         </>
       )}
       {card && (
@@ -518,13 +520,14 @@ function ShelfPanel({
           )}
           <ProductLine product={card.product} />
           {!unit && card.qty !== null && <QtyEditor qty={card.qty} onChange={(n) => flow.setQty(n)} caption={flow.qtyText(card.product, card.qty)} />}
-          {unit && ship && <Text style={s.line}>Кількість: {card.qty} {baseUnit}</Text>}
-          {unit && !ship && <BoxQty key={unit.label} returned={mode === 'return'} qty={card.qty} onQty={(n) => flow.setQty(n)} />}
-          {ship && !shelf ? (
-            <Text style={s.next}>Тепер скануйте поличку, з якої берете{unit?.bin ? ` (за обліком ${unit.bin.code})` : ''}</Text>
-          ) : (
+          {unit && <BoxQty key={unit.label} returned={mode === 'return'} qty={card.qty} onQty={(n) => flow.setQty(n)} />}
+          {places.length > 1 && (
+            <Text style={s.muted}>Лежить: {places.map((p) => `${p.bin.code} — ${flow.qtyText(card.product, p.qty)}`).join('; ')}</Text>
+          )}
+          {ship && !source?.sure && <Text style={s.next}>{source ? 'Якщо взяли з полички — скануйте її код' : 'Тепер скануйте поличку, з якої берете'}</Text>}
+          {(!ship || source) && (
             <BigButton
-              title={card.qty ? `${verb} ${card.qty} ${baseUnit}` : 'Введіть кількість'}
+              title={card.qty ? `${verb} ${card.qty} ${baseUnit}${source && !shelf ? ` з ${source.bin.code}` : ''}` : 'Введіть кількість'}
               busy={busy}
               disabled={!card.qty}
               onPress={() => void flow.accept()}

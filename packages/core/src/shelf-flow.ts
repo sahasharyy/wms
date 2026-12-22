@@ -13,7 +13,9 @@ import { formatQty } from './units';
  * Потік товару через полички (вимога власника 22.12.2026), однаковий для наклейок і звичайних кодів товару:
  * - прийняття: спершу поличка, далі товар за товаром на неї, доки не натиснуто «Змінити поличку»;
  * - повернення: так само;
- * - вивантаження: товар → поличка, з якої його взято, і знову товар.
+ * - вивантаження: товар за товаром. Унікальна наклейка сама каже, де лежить, тож списується самим сканом.
+ *   Звичайний код однаковий на всіх поличках: місце питаємо, лише коли товар лежить у кількох, а нерозміщений
+ *   товар із зони приймання можна списати без скану місця.
  * Відкритий склад (єдине місце зберігання, товар на підлозі): код складу → вибір «прийняти чи відвантажити» →
  * далі лише товари, місце більше не питаємо.
  *
@@ -66,6 +68,13 @@ export interface ShelfFlowState {
   busy: boolean;
 }
 
+/** Звідки списати товар без наклейки, якщо поличку не сканувати. */
+export interface ShipSource {
+  bin: BinRow;
+  /** Інших місць немає: картку можна записати й без кнопки. */
+  sure: boolean;
+}
+
 export const shelfText = {
   scanShelf: 'Скануйте поличку',
   scanItem: (shelf: string) => `Поличка ${shelf}: скануйте товар`,
@@ -76,7 +85,8 @@ export const shelfText = {
   chooseFirst: 'Спершу оберіть: прийняти чи відвантажити',
   floorOnly: 'На цьому складі одне місце — скануйте товар',
   floorItem: (mode: ShelfMode) => `${{ receive: 'Прийняття', ship: 'Відвантаження', return: 'Повернення' }[mode]}: скануйте товар`,
-  scanSource: (shelf?: string) => `Скануйте поличку, з якої берете${shelf ? ` (за обліком ${shelf})` : ''}`,
+  scanSource: 'Скануйте поличку, з якої берете',
+  confirmSource: (bin: string) => `Взято з ${bin} — натисніть «Відвантажити», інакше скануйте поличку`,
   enterQty: 'Введіть кількість у коробці',
   shelfFirst: 'Спершу скануйте поличку',
   itemFirst: 'Спершу скануйте товар',
@@ -89,19 +99,28 @@ export const shelfText = {
   noReceivingBin: 'На складі немає комірки приймання — зверніться до завідувача',
   noShippingBin: 'На складі немає комірки відвантаження — зверніться до завідувача',
   shipFromTransit: 'Товар «В дорозі» спершу прийміть на склад',
-  otherShelfTitle: 'Товар на іншій поличці?',
-  otherShelfMessage: (name: string, book: string, actual: string) => `${name}: за обліком лежить на ${book}, а ви взяли з ${actual}. Записати, що взято з ${actual}?`,
+  defectTitle: 'Відвантажити брак?',
+  defectMessage: (name: string, bin: string) => `${name}: за обліком лежить у зоні браку (${bin}).`,
+  defectOk: 'Відвантажити',
+  notShipped: 'Не відвантажено',
   shipped: (name: string, qty: string, shelf: string) => `Вивантажено: ${name}, ${qty} ← ${shelf}`,
   received: (name: string, qty: string, shelf: string) => `Прийнято: ${name}, ${qty} → ${shelf}`,
   returned: (name: string, qty: string, shelf: string) => `Повернено: ${name}, ${qty} → ${shelf}`,
 };
 
-/** Що робити далі — один рядок поверх камери. openFloor — на складі єдине місце зберігання. */
-export function shelfPrompt(s: ShelfFlowState, openFloor = false): string {
+/**
+ * Що робити далі — один рядок поверх камери. openFloor — на складі єдине місце зберігання,
+ * source — звідки спишеться відкрита картка (ShelfFlow.source).
+ */
+export function shelfPrompt(s: ShelfFlowState, openFloor = false, source: ShipSource | null = null): string {
   if (s.choice) return shelfText.chooseAction;
   if (openFloor && !s.shelf) return shelfText.scanFloor;
-  if (s.shelf && (openFloor || s.mode === 'ship') && (!s.card || s.card.confirmed)) return shelfText.floorItem(s.mode);
-  if (s.mode === 'ship') return s.card ? shelfText.scanSource(s.card.unit?.bin?.code) : shelfText.scanShipItem;
+  if (s.mode === 'ship') {
+    if (!s.card) return s.shelf ? shelfText.floorItem('ship') : shelfText.scanShipItem;
+    if (!source) return shelfText.scanSource;
+    return source.sure ? shelfText.floorItem('ship') : shelfText.confirmSource(source.bin.code);
+  }
+  if (openFloor && s.shelf && (!s.card || s.card.confirmed)) return shelfText.floorItem(s.mode);
   if (!s.shelf) return shelfText.scanShelf;
   if (s.card?.unit && !s.card.confirmed) return shelfText.enterQty;
   return shelfText.scanItem(s.shelf.code);
@@ -138,6 +157,30 @@ export class ShelfFlow {
   openFloor(): BinRow | null {
     const places = this.lookup.binsOf(this.warehouseId).filter((b) => b.is_active && this.lookup.zoneTypeOfBin(b.id) === 'storage');
     return places.length === 1 ? places[0]! : null;
+  }
+
+  /** Де на складі лежить товар: полички й зона приймання. Брак, зібрані замовлення й «В дорозі» самі не пропонуються. */
+  places(productId: UUID): Array<{ bin: BinRow; qty: number }> {
+    return this.lookup
+      .binsOf(this.warehouseId)
+      .filter((b) => b.is_active && ['storage', 'receiving'].includes(this.lookup.zoneTypeOfBin(b.id) ?? ''))
+      .map((bin) => ({ bin, qty: this.bookQty(productId, bin.id) }))
+      .filter((p) => p.qty > 0)
+      .sort((a, b) => a.bin.code.localeCompare(b.bin.code, 'uk', { numeric: true }));
+  }
+
+  /** Звідки списати відкриту картку вивантаження; null — без скану полички не знаємо. */
+  source(): ShipSource | null {
+    const { mode, shelf, card } = this._state;
+    if (mode !== 'ship' || !card) return null;
+    const places = this.places(card.product.id);
+    const unplaced = places.find((p) => this.lookup.zoneTypeOfBin(p.bin.id) === 'receiving' && p.qty >= (card.qty ?? 0));
+    if (shelf) {
+      const enough = this.bookQty(card.product.id, shelf.id) >= (card.qty ?? 0);
+      return { bin: enough || !unplaced ? shelf : unplaced.bin, sure: true };
+    }
+    if (places.length === 1) return { bin: places[0]!.bin, sure: true };
+    return unplaced ? { bin: unplaced.bin, sure: false } : null;
   }
 
   // ───────────── дії користувача ─────────────
@@ -206,7 +249,7 @@ export class ShelfFlow {
   /** Кнопка «Прийняти N» / «Повернути N» / «Відвантажити N». */
   async accept(): Promise<void> {
     const { busy, mode, card } = this._state;
-    if (busy || (mode === 'ship' && !this._state.shelf) || !card?.qty) return;
+    if (busy || !card?.qty || (mode === 'ship' && !this.source())) return;
     await this.guard(async () => {
       if (await this.store(card)) this.set({ card: null });
     });
@@ -233,7 +276,7 @@ export class ShelfFlow {
     if (parseQr(text).kind !== 'unknown') return this.guard(() => this.process(text));
     const { bin, product } = this.lookup.findByText(text, this.warehouseId);
     const { mode, card, shelf } = this._state;
-    const wantsBin = !shelf && (mode !== 'ship' || !!card || !!this.openFloor());
+    const wantsBin = !shelf && (mode !== 'ship' || !!card);
     if (bin && (wantsBin || !product)) return this.guard(() => this.process(encodeQr('bin', bin.label)));
     if (product) return this.guard(() => this.process(encodeQr('product', product.label)));
     this.ports.signal(false, scanErrors.not_found);
@@ -263,6 +306,13 @@ export class ShelfFlow {
     const signal = this.ports.signal;
     const bin = resolveBin(this.lookup, this.warehouseId, label);
     if (typeof bin === 'string') return signal(false, scanErrors[bin]);
+    if (mode === 'ship' && card && !shelf) {
+      if (await this.take(card, bin)) {
+        this.linger(raw);
+        this.set({ card: null });
+      }
+      return;
+    }
     const floor = this.openFloor();
     if (floor?.id === bin.id && mode !== 'return') {
       if (!(await this.settle())) return;
@@ -271,15 +321,8 @@ export class ShelfFlow {
       return signal(true, shelfText.chooseAction);
     }
     if (this._state.choice) return signal(false, shelfText.chooseFirst);
+    if (mode === 'ship' && !shelf) return signal(false, shelfText.itemFirst);
     if (floor && floor.id !== bin.id) return signal(false, shelf ? shelfText.floorOnly : shelfText.floorFirst);
-    if (mode === 'ship') {
-      if (!card) return signal(false, shelfText.itemFirst);
-      if (await this.take(card, bin)) {
-        this.linger(raw);
-        this.set({ card: null });
-      }
-      return;
-    }
     // Чужа поличка в кадрі не має непомітно перемкнути приймання — лише кнопка.
     if (shelf) return shelf.id === bin.id ? signal(true, floor ? shelfText.floorItem(mode) : shelfText.scanItem(shelf.code)) : signal(false, shelfText.shelfLocked(shelf.code));
     const zone = this.lookup.zoneTypeOfBin(bin.id);
@@ -303,23 +346,21 @@ export class ShelfFlow {
     const repeated = card?.unit?.label === label;
 
     if (mode === 'ship') {
-      if (repeated && !shelf) return signal(true, shelfText.scanSource(bin?.code));
-      if (card && !shelf) return signal(false, shelfText.finishFirst(card.product.name));
-      if (!st || st.status === 'printed' || st.status === 'lost') return signal(false, unitText.notInStock);
+      if (!st || !st.qty || st.status === 'printed' || st.status === 'lost') return signal(false, unitText.notInStock);
       if (st.status === 'shipped') return signal(false, unitText.alreadyShipped);
       if (!bin || bin.warehouse_id !== this.warehouseId) return signal(false, unitText.otherWarehouse);
       if (this.lookup.zoneTypeOfBin(bin.id) === 'transit') return signal(false, shelfText.shipFromTransit);
-      const picked: ShelfCard = { product, qty: st.qty, confirmed: true, unit: { label, kind, bin } };
-      if (shelf) {
-        // Звідки взято — відомо: сам скан вивантажує.
-        if (!(await this.settle())) return;
-        this.linger(raw);
-        await this.take(picked, shelf);
-        return;
-      }
+      if (!(await this.settle())) return;
       this.linger(raw);
-      this.set({ card: picked });
-      return signal(true, shelfText.scanSource(bin.code));
+      // Місце вже ніхто не звіряє, тож про брак питаємо окремо.
+      if (this.lookup.zoneTypeOfBin(bin.id) === 'defect' && !(await this.ports.confirm(shelfText.defectTitle, shelfText.defectMessage(product.name, bin.code), shelfText.defectOk))) {
+        return signal(false, shelfText.notShipped);
+      }
+      await this.commit(
+        [{ product_id: product.id, from_bin_id: bin.id, to_bin_id: null, qty_base: st.qty, unit_code: label, reason: 'unit_shipped' }],
+        shelfText.shipped(product.name, this.qtyText(product, st.qty), bin.code),
+      );
+      return;
     }
 
     if (repeated) return signal(true, shelfText.enterQty);
@@ -351,8 +392,9 @@ export class ShelfFlow {
     const { mode, shelf, choice } = this._state;
     if (choice) return shelfText.chooseFirst;
     if (shelf) return null;
-    if (this.openFloor()) return shelfText.floorFirst;
-    return mode === 'ship' ? null : shelfText.shelfFirst;
+    // Вивантаження знає місце з наклейки чи обліку, а якщо ні — спитає вже після товару.
+    if (mode === 'ship') return null;
+    return this.openFloor() ? shelfText.floorFirst : shelfText.shelfFirst;
   }
 
   /** Чому наклейку не можна покласти в поточному режимі. */
@@ -380,12 +422,8 @@ export class ShelfFlow {
       this.set({ card: { ...card, qty: (card.qty ?? 0) + qty_base } });
       return signal(true, `+${this.qtyText(product, qty_base)}`);
     }
-    if (mode === 'ship' && !shelf) {
-      if (card) return signal(false, shelfText.finishFirst(card.product.name));
-    } else {
-      if (!(await this.settle())) return;
-      if (!(await this.allowedByDocument(product))) return;
-    }
+    if (!(await this.settle())) return;
+    if (!(await this.allowedByDocument(product))) return;
     this.set({ card: { product, qty: qty_base, confirmed: true, unit: null } });
     // Після запису попередньої картки на екрані лишається її підсумок.
     if (!card) signal(true, product.name);
@@ -399,6 +437,10 @@ export class ShelfFlow {
     if (!card) return true;
     if (!card.confirmed) {
       this.ports.signal(false, shelfText.qtyFirst);
+      return false;
+    }
+    if (this._state.mode === 'ship' && !this.source()?.sure) {
+      this.ports.signal(false, shelfText.finishFirst(card.product.name));
       return false;
     }
     if (!(await this.store(card))) return false;
@@ -420,8 +462,9 @@ export class ShelfFlow {
 
   /** Записати картку з вибраним місцем: на нього або з нього. */
   private async store(card: ShelfCard): Promise<boolean> {
-    const { mode, shelf } = this._state;
-    return mode === 'ship' ? !!shelf && this.take(card, shelf) : this.put(card);
+    if (this._state.mode !== 'ship') return this.put(card);
+    const source = this.source();
+    return !!source && this.take(card, source.bin);
   }
 
   /** Покласти товар картки на вибрану поличку. */
@@ -464,23 +507,14 @@ export class ShelfFlow {
     return this.commit([{ ...entry, to_bin_id: receiving.id }, { ...base, from_bin_id: receiving.id, to_bin_id: shelf.id }], okText);
   }
 
-  /** Вивантажити товар картки з полички. */
+  /** Вивантажити товар картки (без наклейки) з полички. */
   private async take(card: ShelfCard, shelf: BinRow): Promise<boolean> {
-    const { product, qty, unit } = card;
+    const { product, qty } = card;
     if (!qty) return false;
     const zone = this.lookup.zoneTypeOfBin(shelf.id);
     if (zone === 'transit') return this.fail(shelfText.shipFromTransit);
     const okText = shelfText.shipped(product.name, this.qtyText(product, qty), shelf.code);
     const base = { product_id: product.id, qty_base: qty };
-
-    if (unit) {
-      const ship = { ...base, from_bin_id: shelf.id, to_bin_id: null, unit_code: unit.label, reason: 'unit_shipped' };
-      if (!unit.bin || unit.bin.id === shelf.id) return this.commit([ship], okText);
-      const yes = await this.ports.confirm(shelfText.otherShelfTitle, shelfText.otherShelfMessage(product.name, unit.bin.code, shelf.code), flowText.overBookOk);
-      if (!yes) return false;
-      // Хтось переклав коробку без скану: спершу виправляємо місце, потім вивантажуємо з нього.
-      return this.commit([{ ...base, from_bin_id: unit.bin.id, to_bin_id: shelf.id, unit_code: unit.label }, ship], okText);
-    }
 
     const book = this.bookQty(product.id, shelf.id);
     if (qty > book) {
