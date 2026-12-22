@@ -10,6 +10,9 @@ import type { BinRow, UUID, ZoneType } from './types';
 export interface PlacedBin extends BinRow {
   level?: number | null;
   position?: number | null;
+  /** Лише в місць без стелажа: лівий верхній кут на плані, м. */
+  x?: number | null;
+  y?: number | null;
 }
 
 export interface RackPlace {
@@ -40,19 +43,26 @@ export const PUTAWAY_HINT_LIMIT = 3;
 /**
  * Відстань між комірками в умовних метрах: між стелажами — за координатами плану,
  * усередині стелажа — сусідні позиції ближчі за сусідні рівні (верхні рівні незручніші).
+ * Місце без стелажа має власні координати й рахується як перший рівень.
  */
 export function binDistance(a: PlacedBin, b: PlacedBin, racks: ReadonlyMap<UUID, RackPlace>): number {
-  const ra = a.rack_id ? racks.get(a.rack_id) : undefined;
-  const rb = b.rack_id ? racks.get(b.rack_id) : undefined;
-  if (!ra || !rb) return FAR;
-  const between = Math.hypot(Number(ra.x) - Number(rb.x), Number(ra.y) - Number(rb.y));
+  const pa = planPoint(a, racks);
+  const pb = planPoint(b, racks);
+  if (!pa || !pb) return FAR;
+  const between = Math.hypot(pa.x - pb.x, pa.y - pb.y);
+  if (!a.rack_id || !b.rack_id) return between + Math.abs((a.level ?? 1) - (b.level ?? 1));
   const pos = Math.abs((a.position ?? 0) - (b.position ?? 0));
   const lvl = Math.abs((a.level ?? 0) - (b.level ?? 0));
   return between + 0.5 * pos + 1 * lvl;
 }
 
-/** Комірки поза стелажами (підлога, службові) — «далеко», але порівнювані. */
+/** Комірки, яких немає на плані, — «далеко», але порівнювані. */
 const FAR = 1e6;
+
+function planPoint(bin: PlacedBin, racks: ReadonlyMap<UUID, RackPlace>): { x: number; y: number } | undefined {
+  const place = bin.rack_id ? racks.get(bin.rack_id) : bin;
+  return place && place.x != null && place.y != null ? { x: Number(place.x), y: Number(place.y) } : undefined;
+}
 
 const byCode = (a: PlacedBin, b: PlacedBin) => a.code.localeCompare(b.code, 'uk', { numeric: true });
 

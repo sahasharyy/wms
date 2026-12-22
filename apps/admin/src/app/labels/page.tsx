@@ -39,6 +39,9 @@ async function loadCatalogLabels(): Promise<Pick<LabelData, 'products' | 'packs'
   };
 }
 
+/** Місце без стелажа: підлогова комірка зони зберігання. */
+const isFloorPlace = (b: LabelData['bins'][number]) => b.is_active && b.zone_type === 'storage' && b.rack_code === null;
+
 export default function LabelsPage() {
   const { warehouses } = useSession();
   const [warehouseId, setWarehouseId] = useState(warehouses[0]?.id ?? '');
@@ -47,6 +50,7 @@ export default function LabelsPage() {
   const [error, setError] = useState<string>();
   const [service, setService] = useState(true);
   const [racksChosen, setRacksChosen] = useState<Set<string>>(new Set());
+  const [floor, setFloor] = useState(false);
   const [rackLabels, setRackLabels] = useState(false);
   const [withCatalog, setWithCatalog] = useState(false);
   const [settings, setSettings] = useState<PrintSettings>({ sheet: 'a4-3x8', offsetX: 0, offsetY: 0 });
@@ -80,12 +84,14 @@ export default function LabelsPage() {
     return [...m].sort(([a], [b]) => a.localeCompare(b, 'uk', { numeric: true }));
   }, [data]);
 
+  const floorCount = useMemo(() => (data?.bins ?? []).filter(isFloorPlace).length, [data]);
+
   const smallSheet = settings.sheet === 'a4-5x13';
   const items: LabelItem[] = useMemo(() => {
     if (!data || !warehouse) return [];
     const bins = smallSheet
       ? []
-      : data.bins.filter((b) => (b.zone_type === 'storage' ? b.rack_code !== null && racksChosen.has(b.rack_code) : service));
+      : data.bins.filter((b) => (isFloorPlace(b) ? floor : b.rack_code !== null ? racksChosen.has(b.rack_code) : b.zone_type !== 'storage' && service));
     return labelItems({
       warehouse,
       bins,
@@ -93,7 +99,7 @@ export default function LabelsPage() {
       products: withCatalog ? (catalog?.products ?? []) : [],
       packs: withCatalog ? (catalog?.packs ?? []) : [],
     });
-  }, [data, warehouse, smallSheet, racksChosen, service, rackLabels, withCatalog, catalog]);
+  }, [data, warehouse, smallSheet, racksChosen, service, floor, rackLabels, withCatalog, catalog]);
 
   const perPage = SHEETS[settings.sheet].cols * SHEETS[settings.sheet].rows;
   const pages = Math.ceil((items.length + skip) / perPage);
@@ -147,6 +153,11 @@ export default function LabelsPage() {
               <label>
                 <input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> Службові комірки (приймання, відвантаження, брак, в дорозі)
               </label>
+              {floorCount ? (
+                <label>
+                  <input type="checkbox" checked={floor} onChange={(e) => setFloor(e.target.checked)} /> Місця без стелажів <span className="muted">({floorCount})</span>
+                </label>
+              ) : null}
               <div className="stack" style={{ gap: '0.25rem' }}>
                 <div className="row" style={{ alignItems: 'center' }}>
                   <span>Комірки стелажів:</span>

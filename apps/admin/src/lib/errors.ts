@@ -11,6 +11,8 @@ const KNOWN: Record<string, string> = {
 export function humanError(e: unknown): string {
   if (!e) return 'Невідома помилка';
   const err = e as { message?: string; hint?: string; code?: string; details?: string };
+  // Адмінка викладається раніше, ніж на базі застосовано міграцію: підказка PostgREST тут лише збила б із пантелику.
+  if (err.code === 'PGRST202') return 'Ця можливість ще не ввімкнена в базі даних: потрібно застосувати міграцію';
   if (err.hint) return err.hint;
   const msg = err.message ?? String(e);
   if (KNOWN[msg]) return KNOWN[msg];

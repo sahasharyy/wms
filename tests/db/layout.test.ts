@@ -164,3 +164,78 @@ describe('zone protection', () => {
     await expect(upd('delete from zones where id = $1', zoneB)).rejects.toThrow(/permission denied/);
   });
 });
+
+describe('save_floor_places', () => {
+  const place = (warehouseId: string, zoneId: string, extra: Record<string, unknown> = {}) => ({
+    warehouse_id: warehouseId, zone_id: zoneId, code: 'A-M01', x: 5, y: 5, width: 1.2, height: 0.8, ...extra,
+  });
+  const row = async (db: Db, id: string) =>
+    (await db.query<any>('select code, label, zone_id, rack_id, is_active, x::float, y::float, width::float, height::float from bins where id = $1', [id])).rows[0];
+
+  test('a place is an ordinary bin without a rack: gets a label, reaches phones, holds stock', async () => {
+    const { db, k1, manager, keeper } = await setup();
+    const res = await rpc(db, manager, 'save_floor_places', {
+      p_places: [place(k1.warehouseId, k1.storageZone), place(k1.warehouseId, k1.storageZone, { code: ' A-M02 ', x: 6.2 })],
+    });
+    expect(res.places.map((p: any) => p.code)).toEqual(['A-M01', 'A-M02']);
+    const id = res.places[0].id;
+    expect(await row(db, id)).toMatchObject({ rack_id: null, zone_id: k1.storageZone, is_active: true, x: 5, y: 5, width: 1.2, height: 0.8 });
+
+    const pulled = await rpc(db, keeper, 'pull_changes', { p_warehouse_id: k1.warehouseId, p_since: 0, p_limit: 5000 });
+    expect(pulled.changes.find((c: any) => c.row.id === id)).toMatchObject({ table: 'bins', row: { code: 'A-M01', x: 5, y: 5 } });
+
+    await stockOne(db, keeper, k1, id);
+    expect((await db.query<{ qty: string }>('select qty from stock_balances where bin_id = $1', [id])).rows[0]!.qty).toBe(1);
+  });
+
+  test('moving and renaming keep the label; stock blocks another zone and removal, not a move inside the zone', async () => {
+    const { db, k1, manager, keeper, zoneB } = await setup();
+    const { places } = await rpc(db, manager, 'save_floor_places', { p_places: [place(k1.warehouseId, k1.storageZone)] });
+    const { id, label } = places[0];
+    await rpc(db, manager, 'save_floor_places', { p_places: [place(k1.warehouseId, zoneB, { id, code: 'B-M01', x: 22 })] });
+    expect(await row(db, id)).toMatchObject({ code: 'B-M01', label, zone_id: zoneB, x: 22 });
+    await stockOne(db, keeper, k1, id);
+    await expect(rpc(db, manager, 'save_floor_places', { p_places: [place(k1.warehouseId, k1.storageZone, { id })] })).rejects.toThrow(/bin_has_stock/);
+    await expect(asUser(db, manager, (tx) => tx.query('update bins set is_active = false where id = $1', [id]))).rejects.toThrow(/bin_has_stock/);
+    await rpc(db, manager, 'save_floor_places', { p_places: [place(k1.warehouseId, zoneB, { id, code: 'B-M01', x: 24 })] });
+    expect(await row(db, id)).toMatchObject({ zone_id: zoneB, x: 24 });
+    await expect(asUser(db, manager, (tx) => tx.query('update zones set deleted_at = now() where id = $1', [zoneB]))).rejects.toThrow(/zone_not_empty/);
+  });
+
+  test('a removed place frees its code and can no longer be edited', async () => {
+    const { db, k1, manager } = await setup();
+    const save = (extra = {}) => rpc(db, manager, 'save_floor_places', { p_places: [place(k1.warehouseId, k1.storageZone, extra)] });
+    const id = (await save()).places[0].id;
+    await expect(save({ x: 7 })).rejects.toThrow(/bin_code_taken/);
+    await expect(save({ code: 'A-01-1-1', x: 7 })).rejects.toThrow(/bin_code_taken/);
+    await asUser(db, manager, (tx) => tx.query('update bins set is_active = false where id = $1', [id]));
+    await save({ x: 7 });
+    await expect(save({ id, code: 'A-M09' })).rejects.toThrow(/place_not_found/);
+  });
+
+  test('bad payloads, foreign bins and missing rights are refused; a batch is all or nothing', async () => {
+    const { db, k1, k2, manager, keeper } = await setup();
+    const save = (user: string, ...p: unknown[]) => rpc(db, user, 'save_floor_places', { p_places: p });
+    const ok = place(k1.warehouseId, k1.storageZone);
+    const rcvZone = (await db.query<{ id: string }>(`select id from zones where warehouse_id = $1 and type = 'receiving'`, [k1.warehouseId])).rows[0]!.id;
+    await expect(save(manager)).rejects.toThrow(/layout_bad_payload/);
+    await expect(save(manager, { ...ok, width: 0 })).rejects.toThrow(/layout_bad_payload/);
+    await expect(save(manager, { ...ok, x: null })).rejects.toThrow(/layout_bad_payload/);
+    await expect(save(manager, { ...ok, code: ' ' })).rejects.toThrow(/place_code_invalid/);
+    await expect(save(manager, { ...ok, zone_id: rcvZone })).rejects.toThrow(/place_zone_invalid/);
+    await expect(save(manager, { ...ok, x: 49.5 })).rejects.toThrow(/place_outside_warehouse/);
+    // Комірку стелажа чи службової зони не перетворити на місце.
+    await expect(save(manager, { ...ok, id: k1.bins[0] })).rejects.toThrow(/place_not_found/);
+    await expect(save(manager, { ...ok, id: k1.receivingBin })).rejects.toThrow(/place_not_found/);
+    await expect(save(manager, ok, { ...ok, code: 'A-M02', x: 49.5 })).rejects.toThrow(/place_outside_warehouse/);
+    await expect(save(keeper, ok)).rejects.toThrow(/row-level security/);
+    await expect(save(manager, place(k2.warehouseId, k2.storageZone))).rejects.toThrow(/place_zone_invalid|row-level security/);
+    expect((await db.query(`select 1 from bins where code like 'A-M%'`)).rows).toHaveLength(0);
+
+    const id = (await save(manager, ok)).places[0].id;
+    await expect(save(keeper, { ...ok, id, x: 1 })).rejects.toThrow(/place_forbidden/);
+    // Розташування — лише разом і лише без стелажа.
+    await expect(db.query('update bins set x = 1, y = 1, width = 1, height = 1 where id = $1', [k1.bins[0]])).rejects.toThrow(/bins_place_geometry/);
+    await expect(db.query('update bins set x = null where id = $1', [id])).rejects.toThrow(/bins_place_geometry/);
+  });
+});

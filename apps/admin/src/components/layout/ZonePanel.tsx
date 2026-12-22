@@ -7,6 +7,7 @@ import { ZONE_TYPE_NAMES, type Zone } from '@/lib/layout-data';
 export function ZonePanel(props: {
   zone: Zone;
   racks: number;
+  places: number;
   editable: boolean;
   busy: boolean;
   onRename(code: string, name: string): void;
@@ -32,12 +33,14 @@ export function ZonePanel(props: {
           <>
             <dt>Стелажів</dt>
             <dd>{props.racks}</dd>
+            <dt>Місць без стелажів</dt>
+            <dd>{props.places}</dd>
           </>
         ) : null}
       </dl>
       {props.editable ? (
         <>
-          <span className="field-hint">Перетягніть зону або її кути на плані; зона має вміщати свої стелажі.</span>
+          <span className="field-hint">Перетягніть зону або її кути на плані; зона має вміщати свої стелажі й місця.</span>
           {storage ? (
             <div className="row">
               <Field label="Код">
@@ -56,7 +59,7 @@ export function ZonePanel(props: {
                 <Button variant="primary" disabled={props.busy || (code.trim() === zone.code && name.trim() === zone.name)} onClick={() => props.onRename(code.trim(), name.trim())}>
                   Зберегти
                 </Button>
-                <Button variant="danger" disabled={props.busy || props.racks > 0} title={props.racks ? 'Спершу видаліть або перенесіть стелажі' : undefined} onClick={props.onDelete}>
+                <Button variant="danger" disabled={props.busy || props.racks + props.places > 0} title={props.racks + props.places ? 'Спершу видаліть або перенесіть стелажі й місця' : undefined} onClick={props.onDelete}>
                   Видалити зону
                 </Button>
               </>

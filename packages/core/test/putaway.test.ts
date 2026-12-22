@@ -69,4 +69,23 @@ describe('putawayHints', () => {
     expect(h.withProduct).toEqual([]);
     expect(h.emptyNearby.map((b) => b.id)).not.toContain('a1');
   });
+
+  test('floor places use their own coordinates on the plan', () => {
+    const near = bin('p-near', null, null, null, { x: 2, y: 1 });
+    const far = bin('p-far', null, null, null, { x: 30, y: 0 });
+    const unplaced = bin('p-none', null, null, null);
+    const h = putawayHints({
+      productId: 'bolt', warehouseId: W, racks, zoneTypeOf: (z) => zones[z], limit: 4,
+      bins: [unplaced, far, near, bin('a1', 'r1', 1, 1), bin('z1', 'r9', 1, 1)],
+      balances: new Map([[balanceKey('bolt', 'a1'), 1]]),
+    });
+    expect(h.emptyNearby.map((b) => b.id)).toEqual(['p-near', 'p-far', 'z1', 'p-none']);
+    // І навпаки: товар лежить на підлозі — найближчий порожній стелаж поруч.
+    const back = putawayHints({
+      productId: 'bolt', warehouseId: W, racks, zoneTypeOf: (z) => zones[z], limit: 1,
+      bins: [far, bin('a1', 'r1', 1, 1), bin('z1', 'r9', 1, 1)],
+      balances: new Map([[balanceKey('bolt', 'p-far'), 1]]),
+    });
+    expect(back.emptyNearby.map((b) => b.id)).toEqual(['z1']);
+  });
 });

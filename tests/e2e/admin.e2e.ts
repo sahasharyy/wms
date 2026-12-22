@@ -327,9 +327,9 @@ try {
     await dlg.getByText('C-04 опиняється поза зоною зберігання').waitFor();
     await dlg.getByLabel('Уздовж осі').selectOption('y');
     await dlg.getByLabel('Крок, м').fill('1');
-    await dlg.getByText(/Буде створено 3 стелажів/).waitFor();
+    await dlg.getByText(/Буде створено стелажів: 3/).waitFor();
     await dlg.getByRole('button', { name: 'Створити' }).click();
-    await page.getByText('Створено 3 стелажів').waitFor();
+    await page.getByText('Створено стелажів: 3').waitFor();
     expectEq(q(`select count(*) from racks r join zones z on z.id = r.zone_id where z.code not in ('A', 'B') and r.deleted_at is null`), '5', 'стелажів у новій зоні');
   });
 
@@ -417,10 +417,69 @@ try {
     expectEq(pdf.getPageCount(), 1, 'сторінок PDF стелажа');
   });
 
+  await step('місця без стелажів: додати, перетягнути, ряд, товар на місці, етикетка, видалення', async () => {
+    const active = `rack_id is null and x is not null and is_active`;
+    await page.getByLabel('Пошук артикула').fill('');
+    await page.getByRole('button', { name: 'Місце без стелажа' }).click();
+    await page.getByText('Місце A-M01 додано').waitFor();
+    await page.getByRole('heading', { name: 'Місце A-M01' }).waitFor();
+    const [x, y] = q(`select x || '|' || y from bins where ${active}`).split('|').map(Number) as [number, number];
+
+    // На 0,5 м праворуч мишею.
+    const from = await planPoint(x + 0.6, y + 0.4);
+    const to = await planPoint(x + 1.1, y + 0.4);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 6 });
+    await page.mouse.up();
+    for (let i = 0; i < 50 && Number(q(`select x from bins where ${active}`)) === x; i++) await page.waitForTimeout(100);
+    expectEq(q(`select x || ',' || y from bins where ${active}`), `${(x + 0.5).toFixed(2)},${y.toFixed(2)}`, 'нове розташування місця');
+
+    // Ряд від вибраного місця: коди продовжуються, місця стають поруч.
+    await page.locator('.side-panel').getByRole('button', { name: 'Ряд…' }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.getByLabel('Кількість').fill('3');
+    await dlg.getByText('Буде створено місць: 3 (A-M02 … A-M04)').waitFor();
+    await dlg.getByRole('button', { name: 'Створити' }).click();
+    await page.getByText('Створено місць: 3').waitFor();
+    expectEq(q(`select string_agg(code, ',' order by x) from bins where ${active}`), 'A-M01,A-M02,A-M03,A-M04', 'ряд місць');
+
+    // Комірник кладе товар на місце; на плані його видно пошуком, а зайняте місце не видалити.
+    await pushMoves([{ sku: 'BLT-M8x40', from: 'A-01-2-3', to: 'A-M01', qty: 7 }]);
+    await page.reload();
+    await page.locator('.plan-canvas canvas').first().waitFor();
+    await page.getByLabel('Пошук артикула').fill('BLT');
+    await page.getByRole('cell', { name: 'A-M01', exact: true }).click();
+    await page.getByRole('heading', { name: 'Місце A-M01' }).waitFor();
+    await page.getByRole('cell', { name: 'з A-01-2-3' }).waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'floor-places.png') });
+    await page.getByRole('button', { name: 'Редагувати план' }).click();
+    const remove = page.getByRole('button', { name: 'Видалити', exact: true });
+    if (!(await remove.isDisabled())) throw new Error('місце з товаром можна видалити');
+
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Етикетка PDF' }).click()]);
+    expectEq((await PDFDocument.load(readFileSync(await dl.path()))).getPageCount(), 1, 'сторінок PDF місця');
+
+    await pushMoves([{ sku: 'BLT-M8x40', from: 'A-M01', to: 'A-01-2-3', qty: 7 }]);
+    await page.reload();
+    await page.locator('.plan-canvas canvas').first().waitFor();
+    await page.getByRole('button', { name: 'Редагувати план' }).click();
+    const spot = await planPoint(x + 1.1, y + 0.4);
+    await page.mouse.click(spot.x, spot.y);
+    await page.getByRole('heading', { name: 'Місце A-M01' }).waitFor();
+    await remove.click();
+    await page.getByText('Місце A-M01 видалено').waitFor();
+    expectEq(q(`select count(*) from bins where ${active}`), '3', 'місць після видалення');
+  });
+
   await step('сторінка етикеток: увесь склад у PDF', async () => {
     await nav('Етикетки');
     await page.getByRole('button', { name: 'усі' }).click();
     await page.getByText(/етикеток, аркушів: \d/).waitFor();
+    const count = async () => Number((await page.getByText(/етикеток, аркушів/).innerText()).match(/^(\d+)/)![1]);
+    const before = await count();
+    await page.getByLabel(/Місця без стелажів/).check();
+    expectEq(await count(), before + 3, 'етикеток разом із місцями без стелажів');
     const text = await page.getByText(/етикеток, аркушів/).innerText();
     const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Завантажити PDF' }).click()]);
     const pdf = await PDFDocument.load(readFileSync(await dl.path()));

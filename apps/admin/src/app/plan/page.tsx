@@ -2,20 +2,21 @@
 
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { contains, findFreeSpot, freeCode, nextRackCode, overlaps, rackFootprint, productMatchesQuery, zoneAt, DEFAULT_BIN_PATTERN, type Rect } from '@wms/core';
+import { cm, contains, findFreeSpot, freeCode, nextRackCode, overlaps, rackFootprint, productMatchesQuery, zoneAt, DEFAULT_BIN_PATTERN, type Rect } from '@wms/core';
 import { labelItems } from '@wms/labels';
 import { BinDetails } from '@/components/layout/BinDetails';
 import type { Selection } from '@/components/layout/PlanCanvas';
 import { FILL_LEGEND } from '@/components/layout/legend';
+import { PlacePanel } from '@/components/layout/PlacePanel';
 import { RackPanel } from '@/components/layout/RackPanel';
-import { RowDialog, type RowDefaults } from '@/components/layout/RowDialog';
+import { RowDialog, type Obstacle, type RowDefaults, type RowResult } from '@/components/layout/RowDialog';
 import { ZonePanel } from '@/components/layout/ZonePanel';
 import { Button, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { LiveStamp } from '@/components/LiveStamp';
 import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { downloadLabelsPdf, loadPrintSettings } from '@/lib/labels-pdf';
-import { ZONE_TYPE_NAMES, loadLayout, rackPayload, rackStats, saveRacks, type LayoutData, type Rack, type RackPayload, type Zone } from '@/lib/layout-data';
+import { ZONE_TYPE_NAMES, floorPlaces, loadLayout, planStats, rackPayload, saveFloorPlaces, saveRacks, type FloorPlace, type LayoutData, type PlacePayload, type Rack, type RackPayload, type Zone } from '@/lib/layout-data';
 import { useSession } from '@/lib/session';
 import { supabase } from '@/lib/supabase';
 
@@ -23,6 +24,8 @@ import { supabase } from '@/lib/supabase';
 const PlanCanvas = dynamic(() => import('@/components/layout/PlanCanvas'), { ssr: false, loading: () => <Spinner label="Завантаження плану…" /> });
 
 const GRID_STEP = 0.25;
+/** Європіддон, м. */
+const PALLET = { width: 1.2, height: 0.8 };
 const WAREHOUSE_KEY = 'wms.plan.warehouse';
 
 export default function PlanPage() {
@@ -97,12 +100,13 @@ export default function PlanPage() {
     return { products: new Set(lines.map((l) => l.product_id)), bins: new Set(lines.map((l) => l.bin_id)), lines };
   }, [data, query]);
 
-  const stats = useMemo(() => (data ? rackStats(data, search?.products ?? null) : new Map()), [data, search]);
+  const stats = useMemo(() => (data ? planStats(data, search?.products ?? null) : new Map()), [data, search]);
   const qtyByBin = useMemo(() => {
     const m = new Map<string, number>();
     for (const s of data?.stock ?? []) m.set(s.bin_id, (m.get(s.bin_id) ?? 0) + s.qty);
     return m;
   }, [data]);
+  const places = useMemo(() => floorPlaces(data?.bins ?? []), [data]);
   const binCodes = useMemo(() => new Map((data?.bins ?? []).map((b) => [b.id, b.code])), [data]);
 
   if (!warehouse) return <Notice kind="warning">Немає доступних складів.</Notice>;
@@ -113,21 +117,35 @@ export default function PlanPage() {
   const room: Rect = { x: 0, y: 0, width: warehouse.layout_width_m, height: warehouse.layout_height_m };
   const rack = selection?.kind === 'rack' ? racks.find((r) => r.id === selection.id) : undefined;
   const zone = selection?.kind === 'zone' ? zones.find((z) => z.id === selection.id) : undefined;
+  const place = selection?.kind === 'place' ? places.find((p) => p.id === selection.id) : undefined;
   const unplaced = zones.filter((z) => !(z.width > 0 && z.height > 0));
 
-  // ─── Стелажі ───
-  function placementProblem(id: string | null, fp: Rect): string | null {
-    if (!contains(room, fp)) return 'Стелаж виходить за межі приміщення';
-    if (!zoneAt(storageZones, fp)) return 'Стелаж має стояти в зоні зберігання';
-    const hit = racks.find((r) => r.id !== id && overlaps(rackFootprint(r), fp));
-    return hit ? `Стелаж перетинається з ${hit.code}` : null;
+  /** Усе, що займає підлогу: стелажі й місця без стелажів. */
+  const obstacles: Obstacle[] = [
+    ...racks.map((r) => ({ id: r.id, label: `стелажем ${r.code}`, rect: rackFootprint(r) })),
+    ...places.map((p) => ({ id: p.id, label: `місцем ${p.code}`, rect: p })),
+  ];
+  const obstacleRects = obstacles.map((o) => o.rect);
+  const activeBinCodes = (data?.bins ?? []).filter((b) => b.is_active).map((b) => b.code);
+  const zoneTitle = (id: string) => {
+    const z = zones.find((q) => q.id === id);
+    return z ? `${z.code} · ${z.name}` : '—';
+  };
+
+  function placementProblem(what: 'Стелаж' | 'Місце', id: string | null, fp: Rect): string | null {
+    if (!contains(room, fp)) return `${what} виходить за межі приміщення`;
+    if (!zoneAt(storageZones, fp)) return `${what} має бути в зоні зберігання`;
+    const hit = obstacles.find((o) => o.id !== id && overlaps(o.rect, fp));
+    return hit ? `${what} перетинається з ${hit.label}` : null;
   }
+
+  // ─── Стелажі ───
 
   function moveRack(id: string, x: number, y: number) {
     const r = racks.find((q) => q.id === id);
     if (!r || (r.x === x && r.y === y)) return;
     const fp = rackFootprint({ ...r, x, y });
-    const problem = placementProblem(id, fp);
+    const problem = placementProblem('Стелаж', id, fp);
     if (problem) return setError(problem);
     const zoneId = zoneAt(storageZones, fp)!.id;
     // Одразу показуємо нове місце, а якщо база відмовить — reload поверне старе.
@@ -139,7 +157,7 @@ export default function PlanPage() {
   function saveRack(p: RackPayload) {
     const r = racks.find((q) => q.id === p.id)!;
     const fp = rackFootprint(p);
-    const problem = placementProblem(r.id, fp);
+    const problem = placementProblem('Стелаж', r.id, fp);
     if (problem) return setError(`${problem}: змініть розмір або поворот, або спершу пересуньте стелаж`);
     run(() => saveRacks([{ ...p, zone_id: zoneAt(storageZones, fp)!.id }]), `Стелаж ${p.code} збережено`);
   }
@@ -151,12 +169,12 @@ export default function PlanPage() {
   }
 
   function newRack() {
-    const target = zone?.type === 'storage' && zone.width > 0 ? zone : storageZones.find((z) => z.width > 0);
+    const target = targetZone();
     if (!target) return setError('Спершу додайте на план зону зберігання');
     const inZone = racks.filter((r) => r.zone_id === target.id).map((r) => r.code).sort((a, b) => a.localeCompare(b, 'uk', { numeric: true }));
     const code = freeCode(inZone.length ? nextRackCode(inZone[inZone.length - 1]!) : `${target.code}-01`, racks.map((r) => r.code));
     const size = { width: 2, depth: 1 };
-    const spot = findFreeSpot(target, { width: size.width, height: size.depth }, racks.map(rackFootprint), GRID_STEP);
+    const spot = findFreeSpot(target, { width: size.width, height: size.depth }, obstacleRects, GRID_STEP);
     if (!spot) return setError(`У зоні ${target.code} немає вільного місця 2 × 1 м`);
     run(async () => {
       const [created] = await saveRacks([
@@ -174,11 +192,11 @@ export default function PlanPage() {
       { x: r.x, y: r.y + fp.height },
       ...(() => {
         const z = zones.find((q) => q.id === r.zone_id);
-        const s = z && findFreeSpot(z, fp, racks.map(rackFootprint), GRID_STEP);
+        const s = z && findFreeSpot(z, fp, obstacleRects, GRID_STEP);
         return s ? [s] : [];
       })(),
     ];
-    const spot = candidates.find((c) => !placementProblem(null, { ...fp, ...c }));
+    const spot = candidates.find((c) => !placementProblem('Стелаж', null, { ...fp, ...c }));
     if (!spot) return setError('Поруч і в зоні немає вільного місця для копії');
     run(async () => {
       const [created] = await saveRacks([
@@ -193,6 +211,7 @@ export default function PlanPage() {
     const fp = base ? rackFootprint(base) : { x: 0, y: 0, width: 2, height: 1 };
     const turned = base ? base.rotation % 180 !== 0 : false;
     setRowDefaults({
+      kind: 'rack',
       firstCode: freeCode(base ? nextRackCode(base.code) : `${storageZones[0]?.code ?? 'A'}-01`, racks.map((q) => q.code)),
       start: base ? (turned ? { x: base.x, y: base.y + fp.height } : { x: base.x + fp.width, y: base.y }) : { x: storageZones[0]?.x ?? 0, y: storageZones[0]?.y ?? 0 },
       width: base?.width ?? 2,
@@ -213,21 +232,137 @@ export default function PlanPage() {
     }, `Стелаж ${r.code} видалено`);
   }
 
-  async function printRack(r: Rack) {
+  // ─── Місця без стелажів ───
+  const placePayload = (p: FloorPlace, patch: Partial<PlacePayload> = {}): PlacePayload => ({
+    id: p.id,
+    warehouse_id: warehouse!.id,
+    zone_id: p.zone_id,
+    code: p.code,
+    x: p.x,
+    y: p.y,
+    width: p.width,
+    height: p.height,
+    ...patch,
+  });
+
+  /** Наступний вільний код місця в зоні: A-M01, A-M02… (M — місце). */
+  function nextPlaceCode(z: Zone) {
+    const inZone = places.filter((p) => p.zone_id === z.id).map((p) => p.code).sort((a, b) => a.localeCompare(b, 'uk', { numeric: true }));
+    return freeCode(inZone.length ? nextRackCode(inZone[inZone.length - 1]!) : `${z.code}-M01`, activeBinCodes);
+  }
+
+  function selectPlace(id: string) {
+    setSelection({ kind: 'place', id });
+    setSelectedBin(id);
+  }
+
+  const targetZone = () => (zone?.type === 'storage' && zone.width > 0 ? zone : storageZones.find((z) => z.width > 0));
+
+  /** Вільне місце в зоні; смугу з назвою зони вгорі займаємо, лише коли більше ніде. */
+  function freePlaceSpot(z: Zone, size: { width: number; height: number }) {
+    const belowTitle = { x: z.x, y: z.y + 0.75, width: z.width, height: z.height - 0.75 };
+    return findFreeSpot(belowTitle, size, obstacleRects, GRID_STEP) ?? findFreeSpot(z, size, obstacleRects, GRID_STEP);
+  }
+
+  function newPlace() {
+    const target = place ? zones.find((z) => z.id === place.zone_id) : targetZone();
+    if (!target) return setError('Спершу додайте на план зону зберігання');
+    const size = place ? { width: place.width, height: place.height } : PALLET;
+    const spot = freePlaceSpot(target, size);
+    if (!spot) return setError(`У зоні ${target.code} немає вільного місця ${size.width} × ${size.height} м`);
+    const code = nextPlaceCode(target);
+    run(async () => {
+      const [created] = await saveFloorPlaces([{ warehouse_id: warehouse!.id, zone_id: target.id, code, ...spot, ...size }]);
+      selectPlace(created!.id);
+    }, `Місце ${code} додано: перетягніть його туди, де стоїть товар`);
+  }
+
+  function movePlace(id: string, x: number, y: number) {
+    const p = places.find((q) => q.id === id);
+    if (!p || (p.x === x && p.y === y)) return;
+    const rect = { x, y, width: p.width, height: p.height };
+    const problem = placementProblem('Місце', id, rect);
+    if (problem) return setError(problem);
+    const zoneId = zoneAt(storageZones, rect)!.id;
+    setData((d) => d && { ...d, bins: d.bins.map((b) => (b.id === id ? { ...b, x, y, zone_id: zoneId } : b)) });
+    run(() => saveFloorPlaces([placePayload(p, { x, y, zone_id: zoneId })]), undefined, true);
+  }
+
+  function savePlace(p: FloorPlace, patch: { code: string; width: number; height: number }) {
+    const rect = { x: p.x, y: p.y, width: patch.width, height: patch.height };
+    const problem = placementProblem('Місце', p.id, rect);
+    if (problem) return setError(`${problem}: змініть розмір або спершу пересуньте місце`);
+    run(() => saveFloorPlaces([placePayload(p, { ...patch, zone_id: zoneAt(storageZones, rect)!.id })]), `Місце ${patch.code} збережено`);
+  }
+
+  function openPlaceRow(p?: FloorPlace) {
+    const target = p ? zones.find((z) => z.id === p.zone_id) : targetZone();
+    if (!target) return setError('Спершу додайте на план зону зберігання');
+    const size = p ?? PALLET;
+    const start = p ? { x: cm(p.x + p.width), y: p.y } : (freePlaceSpot(target, size) ?? { x: target.x, y: target.y });
+    setRowDefaults({
+      kind: 'place',
+      firstCode: nextPlaceCode(target),
+      start,
+      width: size.width,
+      depth: size.height,
+      rotation: 0,
+      levels: 1,
+      perLevel: 1,
+      pattern: DEFAULT_BIN_PATTERN,
+    });
+  }
+
+  function deletePlace(p: FloorPlace) {
+    if (!window.confirm(`Видалити місце ${p.code}? Його етикетка перестане діяти; історія рухів лишиться.`)) return;
+    run(async () => {
+      const { error } = await supabase.from('bins').update({ is_active: false }).eq('id', p.id);
+      if (error) throw error;
+      setSelection(null);
+      setSelectedBin(undefined);
+    }, `Місце ${p.code} видалено`);
+  }
+
+  function createRow(kind: RowDefaults['kind'], row: RowResult, base: RowDefaults) {
+    const warehouse_id = warehouse!.id;
+    run(async () => {
+      if (kind === 'rack') {
+        await saveRacks(
+          row.items.map((it) => ({
+            warehouse_id,
+            ...it,
+            rotation: base.rotation,
+            levels_count: row.levels,
+            bins_per_level: row.perLevel,
+            bin_code_pattern: base.pattern,
+          })),
+        );
+      } else {
+        await saveFloorPlaces(row.items.map(({ depth, ...it }) => ({ warehouse_id, ...it, height: depth })));
+      }
+      setRowDefaults(null);
+    }, kind === 'rack' ? `Створено стелажів: ${row.items.length}` : `Створено місць: ${row.items.length}`);
+  }
+
+  // ─── Етикетки ───
+  /** Стелаж з усіма комірками або одне місце без стелажа. */
+  async function printLabels(target: { rack: Rack } | { place: FloorPlace }) {
     const s = loadPrintSettings();
-    const bins = (data?.bins ?? []).filter((b) => b.rack_id === r.id);
-    const zoneCode = zones.find((z) => z.id === r.zone_id)?.code ?? '';
+    const r = 'rack' in target ? target.rack : undefined;
+    const bins = 'rack' in target ? (data?.bins ?? []).filter((b) => b.rack_id === target.rack.id) : [target.place];
+    const { code, zone_id } = 'rack' in target ? target.rack : target.place;
+    const zoneCode = zones.find((z) => z.id === zone_id)?.code ?? '';
     const items = labelItems({
       warehouse: warehouse!,
-      bins: bins.map((b) => ({ code: b.code, label: b.label, is_active: b.is_active, zone_code: zoneCode, zone_type: 'storage', rack_code: r.code })),
-      racks: [{ code: r.code, label: r.label }],
+      bins: bins.map((b) => ({ code: b.code, label: b.label, is_active: b.is_active, zone_code: zoneCode, zone_type: 'storage', rack_code: r?.code ?? null })),
+      racks: r ? [{ code: r.code, label: r.label }] : [],
       products: [],
       packs: [],
     });
     const sheet = s.sheet === 'a4-5x13' ? 'a4-3x8' : s.sheet;
     setBusy(true);
     try {
-      await downloadLabelsPdf(items, { sheet, offsetX: s.offsetX, offsetY: s.offsetY, title: `Стелаж ${r.code}` }, `етикетки-${warehouse!.code}-${r.code}.pdf`);
+      await downloadLabelsPdf(items, { sheet, offsetX: s.offsetX, offsetY: s.offsetY, title: `${r ? 'Стелаж' : 'Місце'} ${code}` }, `етикетки-${warehouse!.code}-${code}.pdf`);
     } catch (e) {
       setError(humanError(e));
     } finally {
@@ -239,8 +374,9 @@ export default function PlanPage() {
   function changeZone(id: string, rect: Rect) {
     const z = zones.find((q) => q.id === id)!;
     if (!contains(room, rect)) return setError('Зона виходить за межі приміщення');
-    const outside = racks.filter((r) => r.zone_id === id).find((r) => !contains(rect, rackFootprint(r)));
-    if (outside) return setError(`Зона має вміщати свої стелажі: ${outside.code} опиняється поза нею`);
+    const outside =
+      racks.find((r) => r.zone_id === id && !contains(rect, rackFootprint(r))) ?? places.find((p) => p.zone_id === id && !contains(rect, p));
+    if (outside) return setError(`Зона має вміщати свої стелажі й місця: ${outside.code} опиняється поза нею`);
     if (z.x === rect.x && z.y === rect.y && z.width === rect.width && z.height === rect.height) return;
     setData((d) => d && { ...d, zones: d.zones.map((q) => (q.id === id ? { ...q, ...rect } : q)) });
     run(async () => {
@@ -323,6 +459,7 @@ export default function PlanPage() {
             height={warehouse.layout_height_m}
             zones={zones}
             racks={racks}
+            places={places}
             stats={stats}
             searching={!!search}
             selection={selection}
@@ -330,9 +467,11 @@ export default function PlanPage() {
             gridStep={GRID_STEP}
             onSelect={(s) => {
               setSelection(s);
-              setSelectedBin(undefined);
+              // Місце — це одна комірка: її вміст показуємо одразу.
+              setSelectedBin(s?.kind === 'place' ? s.id : undefined);
             }}
             onRackMove={moveRack}
+            onPlaceMove={movePlace}
             onZoneChange={changeZone}
           />
           <aside className="side-panel">
@@ -343,6 +482,12 @@ export default function PlanPage() {
                 </Button>
                 <Button onClick={() => openRow(rack)} disabled={busy}>
                   Ряд стелажів…
+                </Button>
+                <Button onClick={newPlace} disabled={busy} title="Місце на підлозі або піддон у зоні зберігання">
+                  Місце без стелажа
+                </Button>
+                <Button onClick={() => openPlaceRow(place)} disabled={busy}>
+                  Ряд місць…
                 </Button>
                 <Button onClick={newZone} disabled={busy}>
                   Нова зона
@@ -360,9 +505,10 @@ export default function PlanPage() {
                       return (
                         <tr
                           key={`${l.product_id}:${l.bin_id}`}
-                          style={{ cursor: bin?.rack_id ? 'pointer' : undefined }}
+                          style={{ cursor: bin ? 'pointer' : undefined }}
                           onClick={() => {
                             if (bin?.rack_id) setSelection({ kind: 'rack', id: bin.rack_id });
+                            else if (bin && places.some((p) => p.id === bin.id)) setSelection({ kind: 'place', id: bin.id });
                             if (bin) setSelectedBin(bin.id);
                           }}
                         >
@@ -381,10 +527,7 @@ export default function PlanPage() {
               <RackPanel
                 key={`${rack.id}:${panelVersion}`}
                 rack={rack}
-                zoneName={(() => {
-                  const z = zones.find((q) => q.id === rack.zone_id);
-                  return z ? `${z.code} · ${z.name}` : '—';
-                })()}
+                zoneName={zoneTitle(rack.zone_id)}
                 bins={data.bins.filter((b) => b.rack_id === rack.id)}
                 stats={stats.get(rack.id) ?? { active: 0, occupied: 0, found: 0 }}
                 qtyByBin={qtyByBin}
@@ -396,8 +539,22 @@ export default function PlanPage() {
                 onCopy={() => copyRack(rack)}
                 onRow={() => openRow(rack)}
                 onDelete={() => deleteRack(rack)}
-                onPrint={() => printRack(rack)}
+                onPrint={() => printLabels({ rack })}
                 onSelectBin={setSelectedBin}
+              />
+            ) : null}
+            {place ? (
+              <PlacePanel
+                key={`${place.id}:${panelVersion}`}
+                place={place}
+                zoneName={zoneTitle(place.zone_id)}
+                occupied={(stats.get(place.id)?.occupied ?? 0) > 0}
+                editable={editable}
+                busy={busy}
+                onSave={(patch) => savePlace(place, patch)}
+                onRow={() => openPlaceRow(place)}
+                onPrint={() => printLabels({ place })}
+                onDelete={() => deletePlace(place)}
               />
             ) : null}
             {zone ? (
@@ -405,6 +562,7 @@ export default function PlanPage() {
                 key={`${zone.id}:${panelVersion}`}
                 zone={zone}
                 racks={racks.filter((r) => r.zone_id === zone.id).length}
+                places={places.filter((p) => p.zone_id === zone.id).length}
                 editable={editable}
                 busy={busy}
                 onRename={(code, name) => renameZone(zone, code, name)}
@@ -421,7 +579,7 @@ export default function PlanPage() {
                   {warehouse.code} · {warehouse.layout_width_m} × {warehouse.layout_height_m} м
                 </h2>
                 <div>
-                  Зон: {zones.length}, стелажів: {racks.length}, комірок: {data.bins.filter((b) => b.is_active).length}
+                  Зон: {zones.length}, стелажів: {racks.length}, місць без стелажів: {places.length}, комірок: {data.bins.filter((b) => b.is_active).length}
                 </div>
                 <div className="legend">
                   {FILL_LEGEND.map((l) => (
@@ -432,7 +590,7 @@ export default function PlanPage() {
                   ))}
                 </div>
                 <p className="muted mini" style={{ margin: 0 }}>
-                  Колір стелажа — частка комірок, де щось лежить. Темна лінія — фронт стелажа. Колесо миші — масштаб, перетягування фону — зсув.
+                  Колір стелажа — частка комірок, де щось лежить. Темна лінія — фронт стелажа, пунктир — місце без стелажа. Колесо миші — масштаб, перетягування фону — зсув.
                   {canEdit ? ' Щоб змінити план, увімкніть «Редагувати план».' : ''}
                 </p>
                 {unplaced.length ? (
@@ -462,16 +620,12 @@ export default function PlanPage() {
         <RowDialog
           warehouse={warehouse}
           zones={zones}
-          racks={racks}
+          obstacles={obstacles}
+          takenCodes={rowDefaults.kind === 'rack' ? racks.map((r) => r.code) : activeBinCodes}
           defaults={rowDefaults}
           busy={busy}
           onClose={() => setRowDefaults(null)}
-          onCreate={(payloads) =>
-            run(async () => {
-              await saveRacks(payloads);
-              setRowDefaults(null);
-            }, `Створено ${payloads.length} стелажів`)
-          }
+          onCreate={(row) => createRow(rowDefaults.kind, row, rowDefaults)}
         />
       ) : null}
     </>

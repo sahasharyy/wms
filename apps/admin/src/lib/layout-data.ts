@@ -1,4 +1,4 @@
-import type { Rotation } from '@wms/core';
+import type { Rect, Rotation } from '@wms/core';
 import { fetchAll, supabase } from './supabase';
 
 export type ZoneType = 'storage' | 'receiving' | 'shipping' | 'defect' | 'transit';
@@ -40,7 +40,15 @@ export interface Bin {
   code: string;
   label: string;
   is_active: boolean;
+  /** Місце на плані — лише в комірок без стелажа. */
+  x?: number | null;
+  y?: number | null;
+  width?: number | null;
+  height?: number | null;
 }
+
+/** Місце без стелажа (підлогове): активна комірка зони зберігання з власним прямокутником на плані. */
+export type FloorPlace = Bin & Rect;
 
 export interface StockLine {
   product_id: string;
@@ -82,7 +90,8 @@ export async function loadLayout(warehouseId: string): Promise<LayoutData> {
         .range(f, t),
     ),
     fetchAll<Bin>((f, t) =>
-      supabase.from('bins').select('id, zone_id, rack_id, level, position, code, label, is_active').eq('warehouse_id', warehouseId).order('code').range(f, t),
+      // Усі колонки, а не перелік: план має відкриватися й тоді, коли адмінка новіша за базу (без міграції 0022).
+      supabase.from('bins').select('*').eq('warehouse_id', warehouseId).order('code').range(f, t),
     ),
     fetchAll<StockLine>((f, t) =>
       // Вкладений many-to-one PostgREST віддає об'єктом; без схеми типів supabase-js вважає його масивом.
@@ -119,6 +128,26 @@ export async function saveRacks(racks: RackPayload[]): Promise<Array<{ id: strin
   return (data as { racks: Array<{ id: string; code: string }> }).racks;
 }
 
+/** Активні місця без стелажа, розміщені на плані. */
+export function floorPlaces(bins: Bin[]): FloorPlace[] {
+  return bins
+    .filter((b) => b.is_active && !b.rack_id && b.x != null && b.y != null && b.width != null && b.height != null)
+    .map((b) => ({ ...b, x: num(b.x), y: num(b.y), width: num(b.width), height: num(b.height) }));
+}
+
+export interface PlacePayload extends Rect {
+  id?: string;
+  warehouse_id: string;
+  zone_id: string;
+  code: string;
+}
+
+export async function saveFloorPlaces(places: PlacePayload[]): Promise<Array<{ id: string; code: string }>> {
+  const { data, error } = await supabase.rpc('save_floor_places', { p_places: places });
+  if (error) throw error;
+  return (data as { places: Array<{ id: string; code: string }> }).places;
+}
+
 export const rackPayload = (r: Rack, patch: Partial<RackPayload> = {}): RackPayload => ({
   id: r.id,
   warehouse_id: r.warehouse_id,
@@ -135,27 +164,32 @@ export const rackPayload = (r: Rack, patch: Partial<RackPayload> = {}): RackPayl
   ...patch,
 });
 
-/** Зведення по стелажу для заливки плану й пошуку. */
+/** Зведення по стелажу або місцю без стелажа для заливки плану й пошуку. */
 export interface RackStats {
   active: number;
   occupied: number;
-  /** Скільки шуканого товару на стелажі (пошук артикула). */
+  /** Скільки шуканого товару там лежить (пошук артикула). */
   found: number;
 }
 
-export function rackStats(data: LayoutData, matchProducts: Set<string> | null): Map<string, RackStats> {
-  const binRack = new Map(data.bins.filter((b) => b.rack_id).map((b) => [b.id, b.rack_id!]));
+/** Ключ — id стелажа, а для місця без стелажа — id його комірки. */
+export function planStats(data: LayoutData, matchProducts: Set<string> | null): Map<string, RackStats> {
   const stats = new Map<string, RackStats>(data.racks.map((r) => [r.id, { active: 0, occupied: 0, found: 0 }]));
-  for (const b of data.bins) if (b.rack_id && b.is_active) stats.get(b.rack_id)!.active++;
+  for (const p of floorPlaces(data.bins)) stats.set(p.id, { active: 0, occupied: 0, found: 0 });
+  const ownerOf = new Map(data.bins.map((b) => [b.id, stats.get(b.rack_id ?? b.id)]));
+  for (const b of data.bins) {
+    const owner = ownerOf.get(b.id);
+    if (owner && b.is_active) owner.active++;
+  }
   const occupiedBins = new Set<string>();
   for (const s of data.stock) {
-    const rack = binRack.get(s.bin_id);
-    if (!rack) continue;
+    const owner = ownerOf.get(s.bin_id);
+    if (!owner) continue;
     if (s.qty > 0 && !occupiedBins.has(s.bin_id)) {
       occupiedBins.add(s.bin_id);
-      stats.get(rack)!.occupied++;
+      owner.occupied++;
     }
-    if (matchProducts?.has(s.product_id)) stats.get(rack)!.found += s.qty;
+    if (matchProducts?.has(s.product_id)) owner.found += s.qty;
   }
   return stats;
 }

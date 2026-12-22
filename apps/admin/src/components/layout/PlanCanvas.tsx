@@ -7,16 +7,17 @@
 import type Konva from 'konva';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Group, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
-import { cm, rackFill, rackFootprint, rackFront, snap, type Fill } from '@wms/core';
-import type { Rack, RackStats, Zone, ZoneType } from '@/lib/layout-data';
+import { cm, rackFill, rackFootprint, rackFront, snap, type Fill, type Rect as Box } from '@wms/core';
+import type { FloorPlace, Rack, RackStats, Zone, ZoneType } from '@/lib/layout-data';
 
-export type Selection = { kind: 'rack' | 'zone'; id: string } | null;
+export type Selection = { kind: 'rack' | 'zone' | 'place'; id: string } | null;
 
 interface Props {
   width: number;
   height: number;
   zones: Zone[];
   racks: Rack[];
+  places: FloorPlace[];
   stats: Map<string, RackStats>;
   searching: boolean;
   selection: Selection;
@@ -24,6 +25,7 @@ interface Props {
   gridStep: number;
   onSelect(s: Selection): void;
   onRackMove(id: string, x: number, y: number): void;
+  onPlaceMove(id: string, x: number, y: number): void;
   onZoneChange(id: string, rect: { x: number; y: number; width: number; height: number }): void;
 }
 
@@ -40,7 +42,7 @@ import { FILL_LEGEND } from './legend';
 export const FILL_COLORS: Record<Fill, string> = { empty: FILL_LEGEND[0]!.color, partial: FILL_LEGEND[1]!.color, full: FILL_LEGEND[2]!.color };
 
 export default function PlanCanvas(props: Props) {
-  const { width: W, height: H, zones, racks, stats, searching, selection, editable, gridStep } = props;
+  const { width: W, height: H, zones, racks, places, stats, searching, selection, editable, gridStep } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
   const zoneRefs = useRef(new Map<string, Konva.Rect>());
@@ -89,6 +91,38 @@ export default function PlanCanvas(props: Props) {
 
   const font = Math.max(0.25, Math.min(0.5, 14 / v.scale));
   const placed = zones.filter((z) => z.width > 0 && z.height > 0);
+
+  /** Вибір і перетягування стелажа чи місця: прилипання до сітки в межах приміщення. */
+  const itemHandlers = (item: NonNullable<Selection>, box: Box, onMove: (id: string, x: number, y: number) => void) => ({
+    onMouseDown: (e: Konva.KonvaEventObject<MouseEvent>) => {
+      e.cancelBubble = true;
+      props.onSelect(item);
+    },
+    onTap: (e: Konva.KonvaEventObject<Event>) => {
+      e.cancelBubble = true;
+      props.onSelect(item);
+    },
+    onDragMove: (e: Konva.KonvaEventObject<DragEvent>) => {
+      const n = e.target;
+      n.x(Math.min(W - box.width, Math.max(0, snap(n.x(), gridStep))));
+      n.y(Math.min(H - box.height, Math.max(0, snap(n.y(), gridStep))));
+    },
+    onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => {
+      const x = cm(e.target.x());
+      const y = cm(e.target.y());
+      // Вузол повертаємо на місце з даних: якщо зміну прийнято, нові x/y прийдуть пропсами.
+      e.target.position({ x: box.x, y: box.y });
+      onMove(item.id, x, y);
+    },
+    onMouseEnter: (e: Konva.KonvaEventObject<MouseEvent>) => {
+      const c = e.target.getStage()?.container();
+      if (c) c.style.cursor = editable ? 'move' : 'pointer';
+    },
+    onMouseLeave: (e: Konva.KonvaEventObject<MouseEvent>) => {
+      const c = e.target.getStage()?.container();
+      if (c) c.style.cursor = '';
+    },
+  });
 
   return (
     <div ref={wrapRef} className="plan-canvas">
@@ -190,6 +224,34 @@ export default function PlanCanvas(props: Props) {
             );
           })}
 
+          {places.map((p) => {
+            const st = stats.get(p.id) ?? { active: 1, occupied: 0, found: 0 };
+            const selected = selection?.kind === 'place' && selection.id === p.id;
+            const found = searching && st.found > 0;
+            const vertical = p.height > p.width * 1.3;
+            return (
+              <Group
+                key={p.id}
+                x={p.x}
+                y={p.y}
+                opacity={searching && !found ? 0.35 : 1}
+                draggable={editable}
+                {...itemHandlers({ kind: 'place', id: p.id }, p, props.onPlaceMove)}
+              >
+                <Rect
+                  width={p.width}
+                  height={p.height}
+                  fill={editable ? '#e9edf4' : FILL_COLORS[rackFill(1, st.occupied)]}
+                  stroke={found ? '#d92d20' : selected ? '#1f5fbf' : '#5d6778'}
+                  strokeWidth={found || selected ? 3 : 1}
+                  dash={found || selected ? undefined : [4, 3]}
+                  strokeScaleEnabled={false}
+                />
+                <ItemLabel text={found ? `${p.code}\n${st.found}` : p.code} width={p.width} height={p.height} vertical={vertical} font={font} />
+              </Group>
+            );
+          })}
+
           {racks.map((r) => {
             const fp = rackFootprint(r);
             const st = stats.get(r.id) ?? { active: 0, occupied: 0, found: 0 };
@@ -208,34 +270,7 @@ export default function PlanCanvas(props: Props) {
                 y={r.y}
                 opacity={dimmed ? 0.35 : 1}
                 draggable={editable}
-                onMouseDown={(e) => {
-                  e.cancelBubble = true;
-                  props.onSelect({ kind: 'rack', id: r.id });
-                }}
-                onTap={(e) => {
-                  e.cancelBubble = true;
-                  props.onSelect({ kind: 'rack', id: r.id });
-                }}
-                onDragMove={(e) => {
-                  const n = e.target;
-                  n.x(Math.min(W - fp.width, Math.max(0, snap(n.x(), gridStep))));
-                  n.y(Math.min(H - fp.height, Math.max(0, snap(n.y(), gridStep))));
-                }}
-                onDragEnd={(e) => {
-                  const nx = cm(e.target.x());
-                  const ny = cm(e.target.y());
-                  // Вузол повертаємо на місце з даних: якщо зміну прийнято, нові x/y прийдуть пропсами.
-                  e.target.position({ x: r.x, y: r.y });
-                  props.onRackMove(r.id, nx, ny);
-                }}
-                onMouseEnter={(e) => {
-                  const c = e.target.getStage()?.container();
-                  if (c) c.style.cursor = editable ? 'move' : 'pointer';
-                }}
-                onMouseLeave={(e) => {
-                  const c = e.target.getStage()?.container();
-                  if (c) c.style.cursor = '';
-                }}
+                {...itemHandlers({ kind: 'rack', id: r.id }, { x: r.x, y: r.y, width: fp.width, height: fp.height }, props.onRackMove)}
               >
                 <Rect
                   width={fp.width}
@@ -246,19 +281,7 @@ export default function PlanCanvas(props: Props) {
                   strokeScaleEnabled={false}
                 />
                 <Line points={frontPts} stroke="#18202d" strokeWidth={3} strokeScaleEnabled={false} listening={false} />
-                <Text
-                  width={vertical ? fp.height : fp.width}
-                  height={vertical ? fp.width : fp.height}
-                  x={vertical ? fp.width : 0}
-                  rotation={vertical ? 90 : 0}
-                  text={found ? `${r.code}\n${st.found}` : r.code}
-                  align="center"
-                  verticalAlign="middle"
-                  fontSize={Math.min(font, (vertical ? fp.width : fp.height) * 0.45)}
-                  fontStyle="bold"
-                  fill="#18202d"
-                  listening={false}
-                />
+                <ItemLabel text={found ? `${r.code}\n${st.found}` : r.code} width={fp.width} height={fp.height} vertical={vertical} font={font} />
               </Group>
             );
           })}
@@ -273,5 +296,26 @@ export default function PlanCanvas(props: Props) {
         </Layer>
       </Stage>
     </div>
+  );
+}
+
+/** Код стелажа або місця по центру прямокутника; на вузьких і високих — повернутий уздовж. */
+function ItemLabel({ text, width, height, vertical, font }: { text: string; width: number; height: number; vertical: boolean; font: number }) {
+  const along = vertical ? height : width;
+  const across = vertical ? width : height;
+  return (
+    <Text
+      width={along}
+      height={across}
+      x={vertical ? width : 0}
+      rotation={vertical ? 90 : 0}
+      text={text}
+      align="center"
+      verticalAlign="middle"
+      fontSize={Math.min(font, across * 0.45)}
+      fontStyle="bold"
+      fill="#18202d"
+      listening={false}
+    />
   );
 }
