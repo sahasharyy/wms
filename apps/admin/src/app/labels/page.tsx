@@ -183,7 +183,7 @@ export default function LabelsPage() {
         <section className="panel stack">
           <h2>Що друкувати</h2>
           <Field label="Склад">
-            <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
+            <select aria-label="Склад" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
               {warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.code} · {w.name}

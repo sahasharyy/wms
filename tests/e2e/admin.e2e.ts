@@ -658,6 +658,7 @@ try {
     expectEq(openFloor('K9'), 'K9 50x30', 'єдине місце з плану');
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'відкритий-склад-план.png') });
     await nav('Етикетки');
+    await page.getByRole('heading', { name: 'Етикетки' }).waitFor();
     await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K9 · Склад E2E' });
     await page.getByLabel(/A · Зберігання/).check();
     await page.getByText(/^1 етикеток, аркушів: 1/).waitFor();
@@ -751,22 +752,36 @@ try {
     await logout();
   });
 
-  await step('звіти: залишки, оборот, журнал з Excel; пристрої з неправильним годинником', async () => {
+  await step('залишки за товарами й місцями; звіти: оборот, журнал з Excel; пристрої з неправильним годинником', async () => {
     const k1 = q(`select id from warehouses where code = 'K1'`);
     const tape = productId('TAPE-50');
     const total = q(`select sum(qty) from stock_balances where warehouse_id = '${k1}' and product_id = '${tape}'`);
     const incoming = q(`select coalesce(sum(qty_base), 0) from movements where product_id = '${tape}' and to_warehouse_id = '${k1}' and from_warehouse_id is distinct from '${k1}'`);
     const outgoing = q(`select coalesce(sum(qty_base), 0) from movements where product_id = '${tape}' and from_warehouse_id = '${k1}' and to_warehouse_id is distinct from '${k1}'`);
     await login(stack.users.zav!);
-    await nav('Звіти');
+    // «Огляд» веде на залишки саме цього складу.
+    await page.getByRole('link', { name: /^Позицій із залишком/ }).first().click();
+    await page.getByRole('heading', { name: 'Залишки' }).waitFor();
     await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K1 · Склад Київ' });
-    await page.getByLabel('Артикул або назва').fill('tape-50');
+    await page.getByLabel('Артикул, назва або місце').fill('tape-50');
     await page.getByRole('row', { name: new RegExp(`TAPE-50.*Стрічка.*\\b${total}\\b.*A-01-1-1: 3`) }).waitFor();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `${String(stepNo).padStart(2, '0')}-stock.png`) });
+    await page.getByLabel('Показати', { exact: true }).selectOption('places');
+    await page.getByRole('row', { name: /A-01-1-1.*Зберігання.*TAPE-50.*3/ }).waitFor();
+    await page.getByLabel('Зона', { exact: true }).selectOption('defect');
+    await page.getByText('За цими умовами нічого не знайдено.').waitFor();
+    await page.getByLabel('Зона', { exact: true }).selectOption('');
+    await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'Усі склади' });
+    await page.getByRole('row', { name: /A-01-1-1.*TAPE-50/ }).waitFor();
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Вивантажити в Excel' }).click();
     const file = await (await download).path();
     expectEq(readFileSync(file).subarray(0, 2).toString(), 'PK', 'xlsx');
 
+    await nav('Звіти');
+    await page.getByRole('heading', { name: 'Звіти' }).waitFor();
+    await page.getByLabel('Склад', { exact: true }).selectOption({ label: 'K1 · Склад Київ' });
+    await page.getByLabel('Артикул або назва').fill('tape-50');
     await page.getByLabel('Звіт').selectOption('turnover');
     await page.getByRole('row', { name: new RegExp(`TAPE-50.*Стрічка.*\\b${incoming}\\b.*\\b${outgoing}\\b`) }).waitFor();
     await page.getByLabel('Звіт').selectOption('journal');

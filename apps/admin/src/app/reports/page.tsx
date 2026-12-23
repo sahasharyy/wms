@@ -1,13 +1,14 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { stockByProduct, turnoverByProduct, productMatchesQuery, type ProductStock, type Turnover } from '@wms/core';
+import { turnoverByProduct, productMatchesQuery, type Turnover } from '@wms/core';
 import { Button, Field, Notice, PageHeader, Spinner, fmt } from '@/components/ui';
 import { WarehouseSelect, useWarehouseChoice } from '@/components/WarehouseSelect';
 import { loadAllWarehouses } from '@/lib/documents';
 import { loadBinRefs, loadProfiles, type BinRef } from '@/lib/inventory';
 import { XLSX_TYPE, downloadBytes, loadProducts } from '@/lib/products';
-import { JOURNAL_LIMIT, loadDocumentNumbers, loadJournal, loadStock, type JournalRow, whoText } from '@/lib/reports';
+import { JOURNAL_LIMIT, loadDocumentNumbers, loadJournal, type JournalRow, whoText } from '@/lib/reports';
 import type { Product } from '@/lib/types';
 import { buildXlsx, type XlsxCell } from '@/lib/xlsx';
 import { LiveStamp } from '@/components/LiveStamp';
@@ -15,16 +16,16 @@ import { useLive, useOnLiveChange } from '@/lib/live';
 import { humanError } from '@/lib/errors';
 import { useSession } from '@/lib/session';
 
-type Kind = 'stock' | 'turnover' | 'journal';
-const KIND_NAMES: Record<Kind, string> = { stock: 'Залишки', turnover: 'Оборот за період', journal: 'Журнал рухів' };
+type Kind = 'turnover' | 'journal';
+const KIND_NAMES: Record<Kind, string> = { turnover: 'Оборот за період', journal: 'Журнал рухів' };
 const dateTime = new Intl.DateTimeFormat('uk-UA', { dateStyle: 'short', timeStyle: 'medium' });
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 
-/** Зведені звіти складу: залишки, оборот і журнал рухів за період, з вивантаженням у Excel. */
+/** Зведені звіти складу: оборот і журнал рухів за період, з вивантаженням у Excel. Залишки — окрема сторінка. */
 export default function ReportsPage() {
   const { warehouses } = useSession();
   const [warehouseId, setWarehouseId] = useWarehouseChoice();
-  const [kind, setKind] = useState<Kind>('stock');
+  const [kind, setKind] = useState<Kind>('turnover');
   const [from, setFrom] = useState(() => isoDay(new Date(Date.now() - 6 * 86_400_000)));
   const [to, setTo] = useState(() => isoDay(new Date()));
   const [filter, setFilter] = useState('');
@@ -32,7 +33,6 @@ export default function ReportsPage() {
   const [bins, setBins] = useState<Map<string, BinRef>>(new Map());
   const [people, setPeople] = useState<Map<string, string>>(new Map());
   const [allWh, setAllWh] = useState<Map<string, string>>(new Map());
-  const [stock, setStock] = useState<ProductStock[]>();
   const [journal, setJournal] = useState<{ rows: JournalRow[]; truncated: boolean; docs: Map<string, string> }>();
   const [error, setError] = useState<string>();
 
@@ -49,11 +49,6 @@ export default function ReportsPage() {
   const loadReport = (quiet: boolean) => {
     if (!warehouseId) return;
     if (!quiet) setError(undefined);
-    if (kind === 'stock') {
-      if (!quiet) setStock(undefined);
-      loadStock(warehouseId).then((rows) => setStock(stockByProduct(rows)), (e) => setError(humanError(e)));
-      return;
-    }
     if (!from || !to || from > to) return;
     if (!quiet) setJournal(undefined);
     const end = new Date(`${to}T00:00:00`);
@@ -86,7 +81,6 @@ export default function ReportsPage() {
   const source = (r: JournalRow) => place(r.from_bin_id, r.from_warehouse_id, 'ззовні');
   const target = (r: JournalRow) => place(r.to_bin_id, r.to_warehouse_id, 'списано');
 
-  const stockRows = useMemo(() => (stock ?? []).filter((p) => match(p.product_id)).sort((a, b) => sku(a.product_id).localeCompare(sku(b.product_id))), [stock, filter, products]);
   const turnover = useMemo<Turnover[]>(
     () => (journal ? turnoverByProduct(journal.rows, warehouseId).filter((t) => match(t.product_id)).sort((a, b) => sku(a.product_id).localeCompare(sku(b.product_id))) : []),
     [journal, warehouseId, filter, products],
@@ -97,11 +91,7 @@ export default function ReportsPage() {
   const exportXlsx = () => {
     let rows: XlsxCell[][];
     let widths: number[];
-    if (kind === 'stock') {
-      rows = [['Артикул', 'Назва', 'Од.', 'Комірка', 'Залишок', 'Резерв', 'Доступно']];
-      for (const p of stockRows) for (const b of p.bins) rows.push([sku(p.product_id), name(p.product_id), unit(p.product_id), bin(b.bin_id), b.qty, b.reserved, b.qty - b.reserved]);
-      widths = [16, 44, 8, 14, 10, 10, 10];
-    } else if (kind === 'turnover') {
+    if (kind === 'turnover') {
       rows = [['Артикул', 'Назва', 'Од.', 'Надійшло', 'Вибуло', 'Переміщено всередині']];
       for (const t of turnover) rows.push([sku(t.product_id), name(t.product_id), unit(t.product_id), t.incoming, t.outgoing, t.internal]);
       widths = [16, 44, 8, 12, 12, 20];
@@ -123,12 +113,12 @@ export default function ReportsPage() {
       }
       widths = [18, 18, 16, 40, 10, 14, 14, 18, 24, 20];
     }
-    const period = kind === 'stock' ? isoDay(new Date()) : `${from}_${to}`;
+    const period = `${from}_${to}`;
     downloadBytes(buildXlsx(rows, { sheetName: KIND_NAMES[kind], widths }), `${KIND_NAMES[kind].toLowerCase()}-${wh?.code ?? ''}-${period}.xlsx`, XLSX_TYPE);
   };
 
   if (!warehouses.length) return <Notice kind="warning">Немає доступних складів.</Notice>;
-  const loading = kind === 'stock' ? !stock : !journal;
+  const loading = !journal;
   return (
     <>
       <PageHeader title="Звіти">
@@ -149,62 +139,21 @@ export default function ReportsPage() {
         <Field label="Артикул або назва">
           <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="усі товари" />
         </Field>
-        {kind !== 'stock' ? (
-          <>
-            <Field label="З">
-              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-            </Field>
-            <Field label="По">
-              <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-            </Field>
-          </>
-        ) : null}
+        <Field label="З">
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+        </Field>
+        <Field label="По">
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+        </Field>
       </div>
-      {kind !== 'stock' ? (
-        <p className="muted">Період — за часом на пристрої, включно з обома датами. Якщо годинник телефона був неправильний, рух може потрапити не в той день (див. «Пристрої»).</p>
-      ) : null}
-      {from > to && kind !== 'stock' ? <Notice kind="warning">Дата «з» пізніша за «по».</Notice> : null}
+      <p className="muted">
+        Що є на складі зараз — у розділі <Link href="/stock/">Залишки</Link>. Період — за часом на пристрої, включно з обома датами. Якщо годинник телефона був неправильний, рух може потрапити не в той день (див. «Пристрої»).
+      </p>
+      {from > to ? <Notice kind="warning">Дата «з» пізніша за «по».</Notice> : null}
       {error ? <Notice kind="error">{error}</Notice> : null}
-      {journal?.truncated && kind !== 'stock' ? <Notice kind="warning">Показано перші {fmt.format(JOURNAL_LIMIT)} рухів. Звузьте період.</Notice> : null}
+      {journal?.truncated ? <Notice kind="warning">Показано перші {fmt.format(JOURNAL_LIMIT)} рухів. Звузьте період.</Notice> : null}
       {loading ? (
         <Spinner />
-      ) : kind === 'stock' ? (
-        stockRows.length === 0 ? (
-          <Notice>На складі за обліком нічого немає.</Notice>
-        ) : (
-          <div className="table-wrap">
-            <table className="grid">
-              <thead>
-                <tr>
-                  <th>Артикул</th>
-                  <th>Назва</th>
-                  <th className="num">Залишок</th>
-                  <th className="num">Резерв</th>
-                  <th className="num">Доступно</th>
-                  <th>Комірки</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stockRows.map((p) => (
-                  <tr key={p.product_id}>
-                    <td className="mono">{sku(p.product_id)}</td>
-                    <td>{name(p.product_id)}</td>
-                    <td className="num">{fmt.format(p.qty)}</td>
-                    <td className="num">{p.reserved ? fmt.format(p.reserved) : ''}</td>
-                    <td className="num">{fmt.format(p.available)}</td>
-                    <td className="muted">
-                      {p.bins
-                        .slice(0, 6)
-                        .map((b) => `${bin(b.bin_id)}: ${fmt.format(b.qty)}`)
-                        .join(', ')}
-                      {p.bins.length > 6 ? ` і ще ${p.bins.length - 6}` : ''}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )
       ) : kind === 'turnover' ? (
         turnover.length === 0 ? (
           <Notice>За період рухів немає.</Notice>

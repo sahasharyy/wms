@@ -88,7 +88,9 @@ export default function OverviewPage() {
               ) : (
                 <dl className="stack" style={{ margin: 0 }}>
                   <div>Стелажів: {fmt.format(st.racks)}, комірок: {fmt.format(st.bins)}</div>
-                  <div>Позицій із залишком: {fmt.format(st.stockLines)}</div>
+                  <div>
+                    <Link href={`/stock/?w=${encodeURIComponent(w.code)}`}>Позицій із залишком: {fmt.format(st.stockLines)}</Link>
+                  </div>
                   <div className={st.openDiscrepancies ? '' : 'muted'}>Відкритих розбіжностей: {fmt.format(st.openDiscrepancies)}</div>
                 </dl>
               )}

@@ -1,11 +1,24 @@
 // Дані для звітів і списку пристроїв. Права — RLS: кожен бачить лише свої склади.
 import type { StockRow } from '@wms/core';
+import type { ZoneType } from './layout-data';
 import { fetchAll, supabase } from './supabase';
 
 export async function loadStock(warehouseId: string): Promise<StockRow[]> {
   return fetchAll<StockRow>((f, t) =>
-    supabase.from('stock_available').select('product_id, bin_id, qty, reserved').eq('warehouse_id', warehouseId).neq('qty', 0).range(f, t),
+    supabase.from('stock_available').select('product_id, bin_id, qty, reserved').eq('warehouse_id', warehouseId).neq('qty', 0).order('bin_id').order('product_id').range(f, t),
   );
+}
+
+export interface StockPlace {
+  code: string;
+  warehouse_id: string;
+  zone_type: ZoneType;
+}
+
+/** Місця всіх видимих складів із типом зони — і вимкнені теж: залишок на них має бути видно. */
+export async function loadStockPlaces(): Promise<Map<string, StockPlace>> {
+  const rows = await fetchAll<any>((f, t) => supabase.from('bins').select('id, code, warehouse_id, zones(type)').order('id').range(f, t));
+  return new Map(rows.map((b) => [b.id, { code: b.code, warehouse_id: b.warehouse_id, zone_type: b.zones.type }]));
 }
 
 export interface JournalRow {

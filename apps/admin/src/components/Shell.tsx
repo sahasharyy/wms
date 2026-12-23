@@ -13,6 +13,7 @@ export const SKLAD_URL = process.env.NEXT_PUBLIC_SKLAD_URL || 'https://wms-sklad
 
 const NAV: Array<{ href: string; title: string; show?: (a: ReturnType<typeof useSession>['access']) => boolean }> = [
   { href: '/', title: 'Огляд' },
+  { href: '/stock/', title: 'Залишки' },
   { href: '/products/', title: 'Товари' },
   { href: '/documents/', title: 'Приймання' },
   { href: '/shipments/', title: 'Відвантаження' },
