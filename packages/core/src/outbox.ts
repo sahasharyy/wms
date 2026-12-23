@@ -57,12 +57,14 @@ export interface MovementDraft {
   document_id?: UUID | null;
   reason?: string | null;
   reverses_movement_id?: UUID | null;
+  unit_code?: string;
 }
 
 export interface BinCountDraft {
   document_id: UUID;
   bin_id: UUID;
   lines: Array<{ product_id: UUID; qty: number }>;
+  unit_codes?: string[];
 }
 
 export interface OutboxOptions {
@@ -72,6 +74,9 @@ export interface OutboxOptions {
 }
 
 export class OutboxError extends Error {}
+
+/** Та сама межа, що й у документах. Більше — майже напевно штрихкод, зчитаний у поле кількості. */
+export const MAX_QTY = 10_000_000;
 
 export class Outbox {
   private readonly clock: () => Date;
@@ -87,6 +92,7 @@ export class Outbox {
 
   async recordMovement(draft: MovementDraft): Promise<MovementRecord> {
     if (!Number.isInteger(draft.qty_base) || draft.qty_base <= 0) throw new OutboxError('qty_invalid');
+    if (draft.qty_base > MAX_QTY) throw new OutboxError('кількість завелика');
     if (draft.from_bin_id === null && draft.to_bin_id === null) throw new OutboxError('no_bins');
     if (draft.from_bin_id === draft.to_bin_id) throw new OutboxError('same_bin');
     const now = this.clock();
@@ -105,6 +111,7 @@ export class Outbox {
         user_id: this.opts.userId(),
         device_seq: deviceSeq,
         created_at_device: now.toISOString(),
+        ...(draft.unit_code ? { unit_code: draft.unit_code } : {}),
       },
     }));
     return entry.record as MovementRecord;
@@ -114,6 +121,7 @@ export class Outbox {
     const seen = new Set<UUID>();
     for (const l of draft.lines) {
       if (!Number.isInteger(l.qty) || l.qty < 0) throw new OutboxError('qty_invalid');
+      if (l.qty > MAX_QTY) throw new OutboxError('кількість завелика');
       if (seen.has(l.product_id)) throw new OutboxError('duplicate_product');
       seen.add(l.product_id);
     }
@@ -129,6 +137,7 @@ export class Outbox {
         device_seq: deviceSeq,
         counted_at_device: now.toISOString(),
         lines: draft.lines.map((l) => ({ ...l })),
+        ...(draft.unit_codes ? { unit_codes: [...draft.unit_codes] } : {}),
       },
     }));
     return entry.record as BinCountRecord;
@@ -162,6 +171,13 @@ export class Outbox {
       else changed.push({ ...e, state: 'sent', server_seq: r.server_seq });
     }
     await this.storage.update(changed);
+  }
+
+  /** Після відновлення сервера з копії: прийняті записи ще раз у чергу (сервер ідемпотентний). */
+  async requeueSent(): Promise<number> {
+    const sent = (await this.storage.list()).filter((e) => e.state === 'sent');
+    await this.storage.update(sent.map(({ server_seq: _seq, ...e }) => ({ ...e, state: 'pending' }) as OutboxEntry));
+    return sent.length;
   }
 
   /** Прибрати прийняті записи, які вже враховано у знімку з сервера (server_seq ≤ курсор). */

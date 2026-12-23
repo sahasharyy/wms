@@ -31,14 +31,17 @@ export function localBalances(
   snapshotCursor: number,
   outbox: Iterable<OutboxEntry>,
 ): Map<BalanceKey, number> {
-  const overlay: MovementRecord[] = [];
+  return applyMovements(snapshot, unsyncedMovements(outbox, snapshotCursor));
+}
+
+/** Власні рухи телефона, яких у знімку з сервера ще немає: не відправлені або відправлені після курсора. */
+export function unsyncedMovements(outbox: Iterable<OutboxEntry>, snapshotCursor: number): MovementRecord[] {
+  const out: MovementRecord[] = [];
   for (const e of outbox) {
     if (e.kind !== 'movement') continue;
-    if (e.state === 'pending' || (e.state === 'sent' && (e.server_seq ?? Infinity) > snapshotCursor)) {
-      overlay.push(e.record);
-    }
+    if (e.state === 'pending' || (e.state === 'sent' && (e.server_seq ?? Infinity) > snapshotCursor)) out.push(e.record);
   }
-  return applyMovements(snapshot, overlay);
+  return out;
 }
 
 /** Вміст комірки: товари з ненульовим залишком. */

@@ -6,13 +6,15 @@ import {
   Outbox,
   SyncClient,
   localBalances,
+  passwordErrorText,
   uuidv7,
   type BalanceKey,
+  type BinCountDraft,
   type MovementDraft,
   type OutboxEntry,
   type UUID,
 } from '@wms/core';
-import { SqliteOutboxStorage, SqliteReplica, getJson, getOrCreateDeviceId, migrate, setJson, type SqlDriver } from '@wms/local-db';
+import { SqliteOutboxStorage, SqliteReplica, getJson, getMeta, getOrCreateDeviceId, migrate, setJson, setMeta, type SqlDriver } from '@wms/local-db';
 import { openExpoDriver } from '../lib/expo-driver';
 import { supabase } from '../lib/supabase';
 import { AuthRequiredError, supabaseTransport } from '../lib/transport';
@@ -21,6 +23,8 @@ export interface LocalUser {
   id: UUID;
   email: string;
   name: string;
+  /** Пароль видав власник: до зміни застосунок показує лише екран зміни пароля. */
+  mustChangePassword?: boolean;
 }
 
 export interface LocalWarehouse {
@@ -48,14 +52,22 @@ interface Ctx {
   status: SyncStatus;
   replica: SqliteReplica | null;
   entries: OutboxEntry[];
+  /** Ідентифікатор телефона і скільки операцій на ньому створено всього (останній device_seq) — для звірки гейту 1. */
+  device: { id: UUID; seq: number } | null;
   /** Знімок із сервера + черга. */
   balances: Map<BalanceKey, number>;
-  login(email: string, password: string): Promise<void>;
+  /** Зростає після кожного застосування змін із сервера: залежність для обчислень над реплікою. */
+  replicaVersion: number;
+  /** Повертає користувача, щоб екран входу знав, куди перейти далі. */
+  login(email: string, password: string): Promise<LocalUser>;
+  /** Перевіряє поточний пароль повторним входом і задає новий; потребує мережі. */
+  changePassword(current: string, next: string): Promise<void>;
   logout(force?: boolean): Promise<void>;
   listWarehouses(): Promise<LocalWarehouse[]>;
   chooseWarehouse(w: LocalWarehouse): Promise<void>;
   syncNow(): Promise<void>;
   record(drafts: MovementDraft[]): Promise<void>;
+  recordCount(draft: BinCountDraft): Promise<void>;
   dismissRejected(id: UUID): Promise<void>;
 }
 
@@ -69,6 +81,8 @@ export function useApp(): Ctx {
 
 const random = (n: number) => Crypto.getRandomBytes(n);
 const SYNC_INTERVAL_MS = 30_000;
+/** Чия копія складу лежить на телефоні: переживає вихід, на відміну від `user`. */
+const REPLICA_OWNER = 'replica_owner';
 
 interface Core {
   db: SqlDriver;
@@ -83,6 +97,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<LocalUser | null>(null);
   const [warehouse, setWarehouse] = useState<LocalWarehouse | null>(null);
   const [entries, setEntries] = useState<OutboxEntry[]>([]);
+  const [deviceSeq, setDeviceSeq] = useState(0);
   const [replicaVersion, setReplicaVersion] = useState(0);
   const [status, setStatus] = useState<SyncStatus>({
     online: false,
@@ -120,6 +135,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!core) return;
     const list = await core.outbox.entries();
     setEntries(list);
+    setDeviceSeq(Number((await getMeta(core.db, 'device_seq')) ?? '0'));
     setStatus((s) => ({
       ...s,
       pending: list.filter((e) => e.state === 'pending').length,
@@ -142,8 +158,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deviceName: 'mobile',
       warehouseId: warehouse.id,
       clock: () => new Date(),
+      onPushed: refreshQueue,
     });
-  }, [core, warehouse]);
+  }, [core, warehouse, refreshQueue]);
 
   const syncNow = useCallback(async () => {
     if (!client || !userRef.current) return;
@@ -151,7 +168,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const report = await client.sync();
       setStatus((s) => ({ ...s, lastError: null, clockWarning: report.clockWarning, needsLogin: false }));
-      if (report.pulled > 0) setReplicaVersion((v) => v + 1);
+      if (report.pulled > 0 || report.epochReset) setReplicaVersion((v) => v + 1);
     } catch (e) {
       if (e instanceof AuthRequiredError) setStatus((s) => ({ ...s, needsLogin: true }));
       else setStatus((s) => ({ ...s, lastError: e instanceof Error ? e.message : String(e) }));
@@ -202,24 +219,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
       if (error || !data.user) {
         if (error && /fetch|network/i.test(error.message)) throw new Error('Немає мережі. Вхід потребує зв’язку з сервером.');
+        if (error?.code === 'user_banned') throw new Error('Обліковий запис вимкнено. Зверніться до керівника.');
         throw new Error('Неправильний email або пароль');
       }
       const prev = userRef.current;
-      const pending = await core.storage.pendingCount();
-      if (prev && prev.id !== data.user.id && pending > 0) {
+      // Автор — із самої черги: після виходу з невідправленим поточного користувача вже немає.
+      const foreign = (await core.outbox.pending()).filter((e) => e.record.user_id !== data.user.id).length;
+      if (foreign > 0) {
         await supabase.auth.signOut({ scope: 'local' });
         throw new Error(
-          `На телефоні ${pending} невідправлених операцій користувача ${prev.name || prev.email}. ` +
+          `На телефоні ${foreign} невідправлених операцій ${prev ? `користувача ${prev.name || prev.email}` : 'іншого користувача'}. ` +
             'Спершу увійдіть під ним і дочекайтеся синхронізації.',
         );
       }
-      const { data: profile } = await supabase.from('profiles').select('full_name').eq('user_id', data.user.id).maybeSingle();
-      const next: LocalUser = { id: data.user.id, email: data.user.email ?? email, name: profile?.full_name ?? '' };
-      if (prev && prev.id !== next.id) {
+      const { data: profile } = await supabase.from('profiles').select('full_name, must_change_password')
+        .eq('user_id', data.user.id)
+        .maybeSingle();
+      const next: LocalUser = {
+        id: data.user.id,
+        email: data.user.email ?? email,
+        name: profile?.full_name ?? '',
+        mustChangePassword: !!profile?.must_change_password,
+      };
+      // Склад і його копію вибирав попередній користувач: новий може не мати до нього доступу.
+      if ((prev?.id ?? (await getMeta(core.db, REPLICA_OWNER))) !== next.id) {
         await core.replica.reset();
+        setReplicaVersion((v) => v + 1);
         await setJson(core.db, 'warehouse', null);
         setWarehouse(null);
       }
+      await setMeta(core.db, REPLICA_OWNER, next.id);
       await setJson(core.db, 'user', next);
       userRef.current = next;
       setUser(next);
@@ -228,6 +257,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
       await supabaseTransport
         .push({ device_id: core.deviceId, device_name: 'mobile', device_clock: new Date().toISOString(), movements: [], bin_counts: [] })
         .catch(() => undefined);
+      return next;
+    },
+    [core],
+  );
+
+  const changePassword = useCallback(
+    async (current: string, next: string) => {
+      const me = userRef.current;
+      if (!core || !me) throw new Error('Спершу увійдіть');
+      const check = await supabase.auth.signInWithPassword({ email: me.email, password: current });
+      if (check.error) throw new Error(passwordErrorText(check.error));
+      const upd = await supabase.auth.updateUser({ password: next });
+      if (upd.error) throw new Error(passwordErrorText(upd.error));
+      const flag = await supabase.rpc('password_changed');
+      if (flag.error) throw new Error(passwordErrorText(flag.error));
+      const updated: LocalUser = { ...me, mustChangePassword: false };
+      await setJson(core.db, 'user', updated);
+      userRef.current = updated;
+      setUser(updated);
     },
     [core],
   );
@@ -278,7 +326,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const record = useCallback(
     async (drafts: MovementDraft[]) => {
       if (!core) throw new Error('Локальна база ще не відкрита');
-      for (const d of drafts) await core.outbox.recordMovement(d);
+      try {
+        for (const d of drafts) await core.outbox.recordMovement(d);
+      } finally {
+        // Навіть якщо записалася лише частина: інакше повтор провів би записане вдруге.
+        await refreshQueue();
+        scheduleSync();
+      }
+    },
+    [core, refreshQueue, scheduleSync],
+  );
+
+  const recordCount = useCallback(
+    async (draft: BinCountDraft) => {
+      if (!core) throw new Error('Локальна база ще не відкрита');
+      await core.outbox.recordBinCount(draft);
       await refreshQueue();
       scheduleSync();
     },
@@ -307,13 +369,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     status,
     replica: core?.replica ?? null,
     entries,
+    device: core ? { id: core.deviceId, seq: deviceSeq } : null,
     balances,
+    replicaVersion,
     login,
+    changePassword,
     logout,
     listWarehouses,
     chooseWarehouse,
     syncNow,
     record,
+    recordCount,
     dismissRejected,
   };
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;

@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import * as SQLite from 'expo-sqlite';
 import { createMutex, type SqlDriver, type SqlValue } from '@wms/local-db';
 
@@ -35,6 +36,14 @@ export async function openExpoDriver(name = 'wms.db'): Promise<SqlDriver> {
     transaction: <T,>(fn: (tx: SqlDriver) => Promise<T>) =>
       exclusive(async () => {
         let result!: T;
+        if (Platform.OS === 'web') {
+          // У вебі (лише для наскрізних тестів) ексклюзивних транзакцій немає; записи й так
+          // ідуть по одному через exclusive, тож звичайна транзакція на тому самому з'єднанні безпечна.
+          await db.withTransactionAsync(async () => {
+            result = await fn({ ...base, transaction: noNested });
+          });
+          return result;
+        }
         await db.withExclusiveTransactionAsync(async (txn) => {
           result = await fn({ ...wrap(txn), transaction: noNested });
         });

@@ -6,6 +6,8 @@ import type { BinCountRecord, MovementRecord, PullResponse, PushBatch, PushRespo
 export interface SyncTransport {
   push(batch: PushBatch): Promise<PushResponse>;
   pull(warehouseId: UUID, since: number, limit: number): Promise<PullResponse>;
+  /** Епоха бази (sync_epoch): змінюється після відновлення з копії. */
+  epoch?(): Promise<string>;
 }
 
 export interface SyncReport {
@@ -18,6 +20,8 @@ export interface SyncReport {
   /** Наскільки годинник телефона випереджає сервер (мс). */
   clockSkewMs: number | null;
   clockWarning: boolean;
+  /** Сервер відновлено з копії: локальну копію складу перезавантажено, прийняте ще раз відправлено. */
+  epochReset: boolean;
 }
 
 export const CLOCK_SKEW_LIMIT_MS = 5 * 60 * 1000;
@@ -32,6 +36,11 @@ export interface SyncClientOptions {
   clock?: () => Date;
   pushBatchSize?: number;
   pullPageSize?: number;
+  /**
+   * Чергу відправлено, зміни складу ще не забрано. Тут екран має перечитати чергу: інакше, коли копія
+   * складу вже міститиме прийняті рухи, а його список ще вважатиме їх невідправленими, вони порахуються двічі.
+   */
+  onPushed?: () => Promise<void>;
 }
 
 /**
@@ -68,7 +77,20 @@ export class SyncClient {
       cursor: 0,
       clockSkewMs: null,
       clockWarning: false,
+      epochReset: false,
     };
+
+    // Інша епоха — база відновлена з копії: курсор недійсний, прийняте могло загубитися.
+    if (transport.epoch && replica.epoch && replica.setEpoch && replica.reset) {
+      const serverEpoch = await transport.epoch();
+      const known = await replica.epoch();
+      if (known && known !== serverEpoch) {
+        await replica.reset();
+        await outbox.requeueSent();
+        report.epochReset = true;
+      }
+      if (known !== serverEpoch) await replica.setEpoch(serverEpoch);
+    }
 
     for (;;) {
       const batch = await outbox.pending(this.o.pushBatchSize ?? 200);
@@ -92,6 +114,8 @@ export class SyncClient {
       const ids = new Set(batch.map((e) => e.record.id));
       if (!res.results.some((r) => ids.has(r.id))) break;
     }
+
+    if (report.accepted + report.duplicates + report.rejected > 0) await this.o.onPushed?.();
 
     let cursor = await replica.cursor();
     for (;;) {

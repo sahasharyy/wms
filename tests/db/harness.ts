@@ -7,13 +7,13 @@ import { randomUUID } from 'node:crypto';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 
-const AUTH_STUB = `
+export const AUTH_STUB = `
 create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin bypassrls;
 create schema auth;
 grant usage on schema auth to anon, authenticated, service_role;
-create table auth.users (id uuid primary key, email text);
+create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb not null default '{}'::jsonb);
 create function auth.uid() returns uuid language sql stable as $$
   select nullif(nullif(current_setting('request.jwt.claims', true), '')::json ->> 'sub', '')::uuid
 $$;
@@ -62,12 +62,11 @@ export async function createUser(
   opts: { name?: string; globalRole?: 'owner' | 'sales_manager'; warehouses?: Array<[string, 'storekeeper' | 'warehouse_manager']> } = {},
 ): Promise<string> {
   const id = randomUUID();
-  await db.query('insert into auth.users (id) values ($1)', [id]);
-  await db.query('insert into public.profiles (user_id, full_name, global_role) values ($1, $2, $3)', [
-    id,
-    opts.name ?? '',
-    opts.globalRole ?? null,
-  ]);
+  // Профіль створює тригер на auth.users (як у Supabase); глобальну роль призначає власник окремо.
+  await db.query('insert into auth.users (id, raw_user_meta_data) values ($1, $2)', [id, JSON.stringify({ full_name: opts.name ?? '' })]);
+  if (opts.globalRole) {
+    await db.query('update public.profiles set global_role = $2 where user_id = $1', [id, opts.globalRole]);
+  }
   for (const [wh, role] of opts.warehouses ?? []) {
     await db.query('insert into public.user_warehouses (user_id, warehouse_id, role) values ($1, $2, $3)', [id, wh, role]);
   }

@@ -1,0 +1,89 @@
+name: Android APK
+
+# APK мобільного застосунку для встановлення на власні телефони працівників (не через Google Play).
+# Збирається без EAS: expo prebuild + Gradle на раннері GitHub (Android SDK там уже є).
+# Готовий файл — в артефакті запуску (Actions → Android APK → запуск → Artifacts), зберігається 30 днів.
+# Підпис: якщо задано секрети ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+# ANDROID_KEY_PASSWORD — власним ключем (docs/MOBILE-RELEASE.md); інакше — спільним debug-ключем шаблону
+# Expo, придатним лише для перевірки: застосунок, підписаний іншим ключем, поверх нього не встановиться.
+
+on:
+  push:
+    branches: ['claude/**']
+    paths:
+      - 'apps/mobile/**'
+      - 'packages/core/**'
+      - 'packages/local-db/**'
+      - 'package-lock.json'
+      - '.github/workflows/android-apk.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Збирання APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: '1'
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      # Лише URL і publishable key (публічні); у застосунок вони вшиваються під час збирання.
+      - run: cp apps/mobile/.env.example apps/mobile/.env
+      - name: Нативний проєкт (expo prebuild)
+        working-directory: apps/mobile
+        run: npx expo prebuild --platform android --no-install
+      - name: Версія збирання
+        working-directory: apps/mobile
+        run: |
+          # versionCode росте з кожним запуском: Android встановлює оновлення поверх, без видалення даних.
+          sed -i -E "s/versionCode [0-9]+/versionCode ${{ github.run_number }}/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle
+      - name: Gradle assembleRelease
+        working-directory: apps/mobile/android
+        # Лише ARM (справжні телефони, зокрема старі 32-бітні); x86 — це емулятори.
+        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+      - name: Підпис власним ключем
+        if: env.HAS_KEYSTORE == 'true'
+        working-directory: apps/mobile/android/app/build/outputs/apk/release
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$APKSIGNER" sign --ks "$RUNNER_TEMP/release.jks" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" --key-pass env:KEY_PASSWORD --out app-release-signed.apk app-release.apk
+          "$APKSIGNER" verify --print-certs app-release-signed.apk | head -3
+          mv app-release-signed.apk app-release.apk
+          rm -f "$RUNNER_TEMP/release.jks"
+      - name: Назва файлу
+        run: |
+          VERSION=$(node -p "require('./apps/mobile/app.json').expo.version")
+          SUFFIX=$([ "$HAS_KEYSTORE" = true ] && echo "" || echo "-test-key")
+          mkdir -p out
+          cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "out/wms-sklad-$VERSION-${{ github.run_number }}$SUFFIX.apk"
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wms-sklad-apk-${{ github.run_number }}
+          path: out/*.apk
+          retention-days: 30

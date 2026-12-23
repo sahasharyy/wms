@@ -1,3 +1,5 @@
+import { unsyncedMovements } from './balances';
+import type { OutboxEntry } from './outbox';
 import type { DocumentType, MovementRecord, UUID, ZoneType } from './types';
 
 type MovementLike = Pick<
@@ -16,8 +18,7 @@ export interface ProductProgress {
 
 /**
  * Виконання документа з журналу рухів — та сама логіка, що у view document_progress на сервері.
- * TODO(етап 3): на телефоні зараз видно лише власні рухи з черги; виконання іншими
- * комірниками треба віддавати з сервера в pull_changes (агрегат document_progress).
+ * На телефоні рахується лише накладка з черги; решту дає сервер (document_totals, див. liveDocumentProgress).
  * Зворотний рух віднімає кількість, якщо скасований рух рахувався.
  */
 export function documentProgress(
@@ -68,13 +69,45 @@ export function documentProgress(
   return [...ids].map((product_id) => {
     const exp = expected.has(product_id) ? expected.get(product_id)! : null;
     const d = done.get(product_id) ?? 0;
-    let status: LineStatus;
-    if (!expected.has(product_id)) status = 'unplanned';
-    else if (exp === null) status = d > 0 ? 'partial' : 'pending';
-    else if (d === 0) status = 'pending';
-    else if (d < exp) status = 'partial';
-    else if (d === exp) status = 'complete';
-    else status = 'over';
-    return { product_id, expected: exp, done: d, status };
+    return { product_id, expected: exp, done: d, status: lineStatus(expected.has(product_id), exp, d) };
+  });
+}
+
+/** Стан позиції документа: та сама шкала на телефоні й в адмінці. */
+export function lineStatus(planned: boolean, expected: number | null, done: number): LineStatus {
+  if (!planned) return 'unplanned';
+  if (expected === null) return done > 0 ? 'partial' : 'pending';
+  if (done === 0) return 'pending';
+  if (done < expected) return 'partial';
+  if (done === expected) return 'complete';
+  return 'over';
+}
+
+/**
+ * Поступ документа на телефоні: виконання з сервера (document_totals у репліці) плюс власні рухи
+ * з черги, яких у знімку ще немає (те саме правило, що й для залишків у localBalances).
+ */
+export function liveDocumentProgress(
+  doc: { id: UUID; type: DocumentType },
+  lines: Array<{ product_id: UUID; qty_expected: number | null }>,
+  serverDone: Array<{ product_id: UUID; qty_done: number }>,
+  snapshotCursor: number,
+  outbox: Iterable<OutboxEntry>,
+  zoneTypeOfBin: (binId: UUID) => ZoneType | undefined,
+): ProductProgress[] {
+  const overlay = unsyncedMovements(outbox, snapshotCursor);
+  const done = new Map<UUID, number>();
+  for (const t of serverDone) done.set(t.product_id, (done.get(t.product_id) ?? 0) + t.qty_done);
+  for (const p of documentProgress(doc.id, doc.type, [], overlay, zoneTypeOfBin)) done.set(p.product_id, (done.get(p.product_id) ?? 0) + p.done);
+  const expected = new Map<UUID, number | null>();
+  for (const l of lines) {
+    const prev = expected.get(l.product_id);
+    expected.set(l.product_id, l.qty_expected === null ? (prev ?? null) : (prev ?? 0) + l.qty_expected);
+  }
+  const ids = [...expected.keys(), ...[...done.keys()].filter((id) => !expected.has(id) && (done.get(id) ?? 0) !== 0)];
+  return ids.map((product_id) => {
+    const exp = expected.has(product_id) ? expected.get(product_id)! : null;
+    const d = done.get(product_id) ?? 0;
+    return { product_id, expected: exp, done: d, status: lineStatus(expected.has(product_id), exp, d) };
   });
 }
